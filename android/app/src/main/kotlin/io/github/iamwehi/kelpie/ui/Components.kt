@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.iamwehi.kelpie.R
+import io.github.iamwehi.kelpie.ui.theme.Amber
 import io.github.iamwehi.kelpie.ui.theme.LocalKelpieColors
 import io.github.iamwehi.kelpie.ui.theme.MetaStyle
 
@@ -53,7 +54,7 @@ fun Mascot(modifier: Modifier = Modifier, size: Dp = 112.dp) {
     )
     val travel = size * 0.02f
     Box(
-        modifier.size(size).clip(CircleShape).background(LocalKelpieColors.current.accent),
+        modifier.size(size).clip(CircleShape).background(Amber),
         contentAlignment = Alignment.Center,
     ) {
         // The adaptive-icon foreground keeps its art in the middle two thirds.
@@ -124,7 +125,7 @@ fun CodeBlock(text: String, modifier: Modifier = Modifier, prompt: String? = nul
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp)) {
-            prompt?.let { Text("$it ", style = MetaStyle, fontSize = 14.sp, color = colors.accent) }
+            prompt?.let { Text("$it ", style = MetaStyle, fontSize = 14.sp, color = Amber) }
             SelectionContainer { Text(text, style = MetaStyle, fontSize = 14.sp) }
         }
     }

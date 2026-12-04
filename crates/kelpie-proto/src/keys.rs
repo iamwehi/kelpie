@@ -66,7 +66,10 @@ fn is_valid_combo(s: &str) -> bool {
         | "quote" | "double_quote" | "double-quote" | "semicolon" | "colon" | "percent"
         | "ampersand" | "backtick" | "plus" => true,
         _ if single_char => true,
-        s => s.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok()),
+        // herdr: `s[1..].parse::<u8>()` into `KeyCode::F`. `F(0)` is not a key (`f1`…`f255`).
+        s => s
+            .strip_prefix('f')
+            .is_some_and(|n| n.parse::<u8>().is_ok_and(|number| number >= 1)),
     }
 }
 
@@ -91,8 +94,10 @@ mod tests {
             "down",
             "shift+tab",
             "alt+left",
+            "f1",
             "f5",
             "f12",
+            "f255",
             "+",
             "ctrl++",
             "space",
@@ -108,7 +113,7 @@ mod tests {
     fn rejects_what_herdr_rejects() {
         for key in [
             "", " ", "ctrl", "ctrl+", "home", "end", "pageup", "delete", "ctrl+a+b", "enterr",
-            "fx", "f256", "++", "a++",
+            "fx", "f0", "f00", "f256", "++", "a++",
         ] {
             assert!(!is_valid_key(key), "{key:?} should be invalid");
         }
