@@ -1,0 +1,36 @@
+[package]
+name = "kelpie-herdr"
+description = "Client for the herdr socket API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# In-process fake herdr server for integration tests of dependent crates.
+fake = []
+
+[dependencies]
+regress.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# Enables the fake server for this crate's own integration tests.
+kelpie-herdr = { path = ".", features = ["fake"] }
+tempfile.workspace = true
+
+[build-dependencies]
+prettyplease.workspace = true
+schemars.workspace = true
+serde_json.workspace = true
+syn.workspace = true
+typify.workspace = true
+
+[lints]
+workspace = true

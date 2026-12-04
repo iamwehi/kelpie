@@ -1,0 +1,95 @@
+package io.github.iamwehi.kelpie.data
+
+import android.util.Log
+import io.github.iamwehi.kelpie.core.AgentRecord
+import io.github.iamwehi.kelpie.core.DeviceKey
+import io.github.iamwehi.kelpie.core.HostListener
+import io.github.iamwehi.kelpie.core.HostRecord
+import io.github.iamwehi.kelpie.core.HostStateRecord
+import io.github.iamwehi.kelpie.core.KelpieException
+import io.github.iamwehi.kelpie.core.KelpieHosts
+import io.github.iamwehi.kelpie.core.SessionOptionsRecord
+import io.github.iamwehi.kelpie.core.SessionStartedRecord
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+/** Paired hosts and their live state, backed by kelpie-core. */
+class HostsRepository(
+    private val store: HostStore,
+    val deviceKey: DeviceKey,
+    deviceId: String,
+    scope: CoroutineScope,
+) {
+    private val states = MutableStateFlow<List<HostStateRecord>>(emptyList())
+    private val inbox = MutableStateFlow<List<AgentRecord>>(emptyList())
+
+    /** Connection state of every host. */
+    val hostStates: StateFlow<List<HostStateRecord>> = states.asStateFlow()
+
+    /** Every agent on every host, most urgent first. */
+    val agents: StateFlow<List<AgentRecord>> = inbox.asStateFlow()
+
+    /** Hosts as paired. */
+    val hosts: StateFlow<List<HostRecord>> = store.hosts.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    private val core = KelpieHosts(
+        deviceKey.privateOpenssh,
+        deviceId,
+        object : HostListener {
+            override fun onHosts(hosts: List<HostStateRecord>) {
+                states.value = hosts
+            }
+
+            override fun onAgents(agents: List<AgentRecord>) {
+                inbox.value = agents
+            }
+        },
+    )
+
+    init {
+        scope.launch {
+            store.hosts.collect { hosts ->
+                try {
+                    core.setHosts(hosts)
+                } catch (e: KelpieException) {
+                    Log.w(TAG, "invalid stored host", e)
+                }
+            }
+        }
+    }
+
+    fun start() = core.start()
+
+    fun stop() = core.stop()
+
+    fun refresh() = core.refresh()
+
+    suspend fun add(host: HostRecord) = store.put(host)
+
+    suspend fun remove(id: String) = store.remove(id)
+
+    suspend fun output(hostId: String, paneId: String): String = core.output(hostId, paneId, null)
+
+    suspend fun send(hostId: String, paneId: String, text: String?, keys: List<String>) =
+        core.sendInput(hostId, paneId, text, keys)
+
+    suspend fun sessionOptions(hostId: String): SessionOptionsRecord = core.sessionOptions(hostId)
+
+    /** Starts [agent] in [cwd]; returns once it is ready, blocked, or slow to start (~30 s). */
+    suspend fun startSession(
+        hostId: String,
+        agent: String,
+        cwd: String,
+        workspaceId: String?,
+        prompt: String?,
+    ): SessionStartedRecord = core.startSession(hostId, agent, cwd, workspaceId, prompt)
+
+    private companion object {
+        const val TAG = "Kelpie"
+    }
+}

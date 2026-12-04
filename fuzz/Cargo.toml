@@ -1,0 +1,31 @@
+[package]
+name = "kelpie-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Separate workspace: cargo-fuzz needs nightly and sanitizer flags.
+[workspace]
+
+[dependencies]
+kelpie-core = { path = "../crates/kelpie-core" }
+kelpie-herdr = { path = "../crates/kelpie-herdr" }
+libfuzzer-sys = "=0.4.13"
+
+[[bin]]
+name = "herdr_ndjson"
+path = "fuzz_targets/herdr_ndjson.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sse_parser"
+path = "fuzz_targets/sse_parser.rs"
+test = false
+doc = false
+bench = false

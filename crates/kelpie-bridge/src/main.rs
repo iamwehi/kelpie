@@ -1,0 +1,320 @@
+//! `kelpie-bridge`: per-machine daemon exposing herdr agents to the Kelpie app.
+
+use std::{path::PathBuf, process::ExitCode};
+
+use clap::{Parser, Subcommand};
+use kelpie_bridge::{
+    BridgeOptions, config,
+    devices::{self, Authorized},
+    pair::{self, PairError, PairOptions},
+};
+use kelpie_core::ssh::{DevicePublicKey, HopSpec};
+use tokio_util::sync::CancellationToken;
+
+/// Kelpie bridge daemon.
+#[derive(Debug, Parser)]
+#[command(version, about)]
+struct Cli {
+    /// Configuration file (default: platform config directory).
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Create the configuration (host id and label).
+    Init {
+        /// Machine name shown in the app (default: hostname).
+        #[arg(long)]
+        label: Option<String>,
+        /// Replace an existing configuration (generates a new host id).
+        #[arg(long)]
+        force: bool,
+    },
+    /// Run the bridge in the foreground.
+    Run,
+    /// Pair a phone: print a QR code for the app, then authorize the key the app shows.
+    Pair {
+        /// Name or address the phone uses to reach this machine (default: this machine's name).
+        #[arg(long)]
+        host: Option<String>,
+        /// This machine's SSH port.
+        #[arg(long, default_value_t = 22)]
+        port: u16,
+        /// Login user (default: the current user).
+        #[arg(long)]
+        user: Option<String>,
+        /// Jump host the phone connects through, `[user@]host[:port][=SHA256:…]`; repeat for a
+        /// chain, in connection order.
+        #[arg(long = "via", value_name = "HOP")]
+        jumps: Vec<String>,
+        /// File to add the phone's key to (default: ~/.ssh/authorized_keys).
+        #[arg(long)]
+        authorized_keys: Option<PathBuf>,
+    },
+    /// Manage paired devices.
+    Devices {
+        #[command(subcommand)]
+        command: DevicesCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DevicesCommand {
+    /// Allow a device key to reach the bridge (forwarding only: no shell, no commands).
+    Authorize {
+        /// The key as the app shows it: `ssh-ed25519 AAAA… name`.
+        #[arg(required = true, num_args = 1..)]
+        key: Vec<String>,
+        /// File to add the key to (default: ~/.ssh/authorized_keys).
+        #[arg(long)]
+        authorized_keys: Option<PathBuf>,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    init_logging();
+    match real_main(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("kelpie-bridge: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn real_main(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let config_path = match cli.config {
+        Some(path) => path,
+        None => config::default_config_path()?,
+    };
+    match cli.command {
+        Command::Init { label, force } => {
+            let label = label.unwrap_or_else(hostname);
+            let config = config::Config::generate(label);
+            config.write(&config_path, force)?;
+            println!(
+                "wrote {} (host id {})",
+                config_path.display(),
+                config.host_id
+            );
+            Ok(())
+        }
+        Command::Run => {
+            let options = BridgeOptions::from_config(&config::Config::load(&config_path)?)?;
+            let runtime = tokio::runtime::Runtime::new()?;
+            runtime.block_on(async {
+                let shutdown = CancellationToken::new();
+                tokio::spawn(cancel_on_signal(shutdown.clone()));
+                kelpie_bridge::run(options, shutdown).await
+            })?;
+            Ok(())
+        }
+        Command::Pair {
+            host,
+            port,
+            user,
+            jumps,
+            authorized_keys,
+        } => {
+            let config = config::Config::load(&config_path)?;
+            let options = PairOptions {
+                host_id: config.host_id.clone(),
+                label: config.host_label.clone(),
+                socket: config.socket_path()?,
+                host: host.unwrap_or_else(full_hostname),
+                port,
+                user: user.map_or_else(current_user, Ok)?,
+                jumps: jumps
+                    .iter()
+                    .map(|j| HopSpec::parse(j))
+                    .collect::<Result<_, _>>()?,
+            };
+            let authorized_keys = authorized_keys_path(authorized_keys)?;
+            run_pair(&options, &authorized_keys)
+        }
+        Command::Devices {
+            command:
+                DevicesCommand::Authorize {
+                    key,
+                    authorized_keys,
+                },
+        } => {
+            let key = DevicePublicKey::parse(&key.join(" "))?;
+            let path = authorized_keys_path(authorized_keys)?;
+            report_authorized(&path, &key, devices::authorize(&path, &key)?);
+            Ok(())
+        }
+    }
+}
+
+fn run_pair(
+    options: &PairOptions,
+    authorized_keys: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{BufRead, IsTerminal};
+    let runtime = tokio::runtime::Runtime::new()?;
+    let pairing = match runtime.block_on(pair::prepare(options)) {
+        Err(e @ PairError::SshdNotRunning { .. }) => {
+            return Err(format!("{e}.\n{}", pair::sshd_help()).into());
+        }
+        result => result?,
+    };
+    let text = pairing.encode();
+    let ssh = &pairing.ssh;
+    println!("Pairing {} (host id {})", pairing.label, pairing.host_id);
+    for hop in ssh.jumps.iter().chain([&ssh.host]) {
+        let pq = if hop.pq {
+            "post-quantum"
+        } else {
+            "classic key exchange"
+        };
+        println!(
+            "  {}@{}:{}  {}  {pq}",
+            hop.user, hop.host, hop.port, hop.host_key
+        );
+    }
+    if !ssh.host.pq {
+        println!(
+            "  Note: this machine's OpenSSH does not offer post-quantum key exchange \
+             (OpenSSH 9.9 or newer does)."
+        );
+    }
+    if ssh.jumps.is_empty()
+        && ssh.host.host.parse::<std::net::IpAddr>().is_err()
+        && let Some(ip) = pair::lan_address()
+    {
+        println!(
+            "  If the phone cannot resolve {}, run again with --host {ip}",
+            ssh.host.host
+        );
+    }
+    if !std::path::Path::new(&ssh.socket).exists() {
+        println!(
+            "  kelpie-bridge is not running ({} does not exist): start it with `kelpie-bridge run`.",
+            ssh.socket
+        );
+    }
+    println!();
+    print!(
+        "{}",
+        pair::render_qr(&text, std::io::stdout().is_terminal())
+    );
+    println!("\nIn the app, add a host and scan this code, or paste this text:\n\n{text}\n");
+    println!("The app then shows its key. Paste it here and press Enter (Ctrl-D to stop):");
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if std::io::stdin().lock().read_line(&mut line)? == 0 {
+            println!(
+                "\nNo key received. Later, run: kelpie-bridge devices authorize '<key from the app>'"
+            );
+            return Ok(());
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        match DevicePublicKey::parse(&line) {
+            Ok(key) => {
+                report_authorized(
+                    authorized_keys,
+                    &key,
+                    devices::authorize(authorized_keys, &key)?,
+                );
+                if !ssh.jumps.is_empty() {
+                    println!(
+                        "\nAlso add this line to ~/.ssh/authorized_keys on each jump host:\n{}",
+                        devices::authorized_line(&key)
+                    );
+                }
+                return Ok(());
+            }
+            Err(e) => println!("That is not a device key ({e}). Paste the line the app shows:"),
+        }
+    }
+}
+
+fn report_authorized(path: &std::path::Path, key: &DevicePublicKey, result: Authorized) {
+    let name = if key.comment.is_empty() {
+        "device"
+    } else {
+        &key.comment
+    };
+    match result {
+        Authorized::Added => println!(
+            "Authorized {name} ({}) in {}.",
+            key.fingerprint,
+            path.display()
+        ),
+        Authorized::AlreadyPresent => println!(
+            "{name} ({}) is already in {}.",
+            key.fingerprint,
+            path.display()
+        ),
+    }
+}
+
+fn authorized_keys_path(given: Option<PathBuf>) -> Result<PathBuf, &'static str> {
+    given
+        .or_else(devices::default_authorized_keys)
+        .ok_or("cannot determine the home directory; pass --authorized-keys")
+}
+
+fn current_user() -> Result<String, &'static str> {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .map_err(|_| "cannot determine the current user; pass --user")
+}
+
+fn full_hostname() -> String {
+    rustix::system::uname()
+        .nodename()
+        .to_string_lossy()
+        .into_owned()
+}
+
+async fn cancel_on_signal(shutdown: CancellationToken) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (Ok(mut term), Ok(mut int)) = (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+    ) else {
+        return;
+    };
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = int.recv() => {}
+    }
+    tracing::info!("shutting down");
+    shutdown.cancel();
+}
+
+fn hostname() -> String {
+    rustix::system::uname()
+        .nodename()
+        .to_string_lossy()
+        .split('.')
+        .next()
+        .unwrap_or("kelpie")
+        .to_owned()
+}
+
+/// Logs to stderr: colour only on a terminal; under systemd (journald) also without timestamps,
+/// which the journal adds itself.
+fn init_logging() {
+    use std::io::IsTerminal;
+    use tracing_subscriber::EnvFilter;
+    let filter = EnvFilter::try_from_env("KELPIE_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal());
+    if std::env::var_os("JOURNAL_STREAM").is_some() {
+        builder.without_time().init();
+    } else {
+        builder.init();
+    }
+}

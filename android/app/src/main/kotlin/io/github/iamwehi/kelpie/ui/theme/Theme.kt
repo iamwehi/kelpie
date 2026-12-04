@@ -1,0 +1,179 @@
+package io.github.iamwehi.kelpie.ui.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/** Colors Material's scheme has no slot for: the brand amber, status tones and the terminal. */
+@Immutable
+data class KelpieColors(
+    val accent: Color,
+    val onAccent: Color,
+    val good: Color,
+    val active: Color,
+    val warn: Color,
+    val bad: Color,
+    val muted: Color,
+    val terminal: Color,
+    val onTerminal: Color,
+)
+
+private val Amber = Color(0xFFF5B841)
+private val AmberInk = Color(0xFF2A1D00)
+private val TerminalBlack = Color(0xFF0F0D0B)
+private val TerminalCream = Color(0xFFE8DFD2)
+
+private val DarkKelpie = KelpieColors(
+    accent = Amber,
+    onAccent = AmberInk,
+    good = Color(0xFF7FD49B),
+    active = Color(0xFF74BDF2),
+    warn = Amber,
+    bad = Color(0xFFFF8370),
+    muted = Color(0xFF8D8071),
+    terminal = TerminalBlack,
+    onTerminal = TerminalCream,
+)
+
+private val LightKelpie = KelpieColors(
+    accent = Amber,
+    onAccent = AmberInk,
+    good = Color(0xFF2B7A4B),
+    active = Color(0xFF2468A8),
+    warn = Color(0xFFA36100),
+    bad = Color(0xFFBF3421),
+    muted = Color(0xFF8A7D6E),
+    terminal = TerminalBlack,
+    onTerminal = TerminalCream,
+)
+
+val LocalKelpieColors = staticCompositionLocalOf { DarkKelpie }
+
+/** Warm near-black with the launcher icon's amber and copper. */
+private val DarkScheme = darkColorScheme(
+    primary = Amber,
+    onPrimary = AmberInk,
+    primaryContainer = Color(0xFF4A3500),
+    onPrimaryContainer = Color(0xFFFFDF9E),
+    inversePrimary = Color(0xFF7A5200),
+    secondary = Color(0xFFE0A27A),
+    onSecondary = Color(0xFF3B1F0C),
+    secondaryContainer = Color(0xFF4F3220),
+    onSecondaryContainer = Color(0xFFFFDCC6),
+    tertiary = Color(0xFF93D5B8),
+    onTertiary = Color(0xFF003826),
+    tertiaryContainer = Color(0xFF1D4B3A),
+    onTertiaryContainer = Color(0xFFAFF1D3),
+    error = Color(0xFFFFB4A8),
+    onError = Color(0xFF561E15),
+    errorContainer = Color(0xFF73342A),
+    onErrorContainer = Color(0xFFFFDAD4),
+    background = Color(0xFF151210),
+    onBackground = Color(0xFFEFE4D6),
+    surface = Color(0xFF151210),
+    onSurface = Color(0xFFEFE4D6),
+    surfaceVariant = Color(0xFF40382F),
+    onSurfaceVariant = Color(0xFFC4B6A3),
+    surfaceTint = Amber,
+    inverseSurface = Color(0xFFEFE4D6),
+    inverseOnSurface = Color(0xFF362F2A),
+    outline = Color(0xFF8D8071),
+    outlineVariant = Color(0xFF40382F),
+    surfaceBright = Color(0xFF3C352F),
+    surfaceDim = Color(0xFF151210),
+    surfaceContainerLowest = Color(0xFF0F0D0B),
+    surfaceContainerLow = Color(0xFF1B1714),
+    surfaceContainer = Color(0xFF221D19),
+    surfaceContainerHigh = Color(0xFF2C2621),
+    surfaceContainerHighest = Color(0xFF37302A),
+)
+
+/** Cream paper with deep amber ink. */
+private val LightScheme = lightColorScheme(
+    primary = Color(0xFF7A5200),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFDF9E),
+    onPrimaryContainer = AmberInk,
+    inversePrimary = Amber,
+    secondary = Color(0xFF8A4F2A),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFF6DCC8),
+    onSecondaryContainer = Color(0xFF331705),
+    tertiary = Color(0xFF2F6B55),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFBFE8D6),
+    onTertiaryContainer = Color(0xFF06301F),
+    error = Color(0xFFB3261E),
+    onError = Color.White,
+    errorContainer = Color(0xFFF9DEDC),
+    onErrorContainer = Color(0xFF410E0B),
+    background = Color(0xFFFBF5EA),
+    onBackground = Color(0xFF241D1A),
+    surface = Color(0xFFFBF5EA),
+    onSurface = Color(0xFF241D1A),
+    surfaceVariant = Color(0xFFECE1D0),
+    onSurfaceVariant = Color(0xFF5C5145),
+    surfaceTint = Color(0xFF7A5200),
+    inverseSurface = Color(0xFF362F2A),
+    inverseOnSurface = Color(0xFFFBEFE2),
+    outline = Color(0xFF8C7F70),
+    outlineVariant = Color(0xFFD8CBB8),
+    surfaceBright = Color(0xFFFBF5EA),
+    surfaceDim = Color(0xFFE0D5C3),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFF7EFE2),
+    surfaceContainer = Color(0xFFF2E9DA),
+    surfaceContainerHigh = Color(0xFFECE2D1),
+    surfaceContainerHighest = Color(0xFFE6DBC8),
+)
+
+private val KelpieShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(30.dp),
+)
+
+private val KelpieTypography = Typography().run {
+    copy(
+        displaySmall = displaySmall.copy(fontWeight = FontWeight.Black, letterSpacing = (-0.5).sp),
+        headlineLarge = headlineLarge.copy(fontWeight = FontWeight.Black, letterSpacing = (-0.5).sp),
+        headlineMedium = headlineMedium.copy(fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.25).sp),
+        headlineSmall = headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+        titleLarge = titleLarge.copy(fontWeight = FontWeight.Bold),
+        titleMedium = titleMedium.copy(fontWeight = FontWeight.SemiBold),
+        labelLarge = labelLarge.copy(fontWeight = FontWeight.SemiBold),
+    )
+}
+
+/** Small monospace text for places, addresses and other machine-flavored details. */
+val MetaStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp)
+
+/** Kelpie's own palette (the launcher icon's amber on warm dark or cream), in light and dark. */
+@Composable
+fun KelpieTheme(content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    CompositionLocalProvider(LocalKelpieColors provides if (dark) DarkKelpie else LightKelpie) {
+        MaterialTheme(
+            colorScheme = if (dark) DarkScheme else LightScheme,
+            shapes = KelpieShapes,
+            typography = KelpieTypography,
+            content = content,
+        )
+    }
+}

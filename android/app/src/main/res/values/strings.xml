@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kelpie</string>
+
+    <string name="inbox">Inbox</string>
+    <string name="hosts">Hosts</string>
+    <string name="back">Back</string>
+    <string name="add">Add</string>
+    <string name="add_host">Add host</string>
+    <string name="remove">Remove</string>
+    <string name="cancel">Cancel</string>
+    <string name="done">Done</string>
+    <string name="copy">Copy</string>
+    <string name="share">Share</string>
+    <string name="send">Send</string>
+
+    <string name="status_blocked">Needs you</string>
+    <string name="status_error">Error</string>
+    <string name="status_done">Done</string>
+    <string name="status_working">Working</string>
+    <string name="status_idle">Idle</string>
+    <string name="status_unknown">Unknown</string>
+
+    <string name="inbox_no_hosts">Pair a machine running kelpie-bridge to see its agents here.</string>
+    <string name="inbox_no_hosts_title">No machines yet</string>
+    <string name="inbox_no_agents">No agents running</string>
+    <string name="inbox_all_quiet">All quiet</string>
+    <plurals name="inbox_need_you">
+        <item quantity="one">%1$d agent needs you</item>
+        <item quantity="other">%1$d agents need you</item>
+    </plurals>
+    <plurals name="count_working">
+        <item quantity="one">%1$d working</item>
+        <item quantity="other">%1$d working</item>
+    </plurals>
+    <plurals name="count_done">
+        <item quantity="one">%1$d finished</item>
+        <item quantity="other">%1$d finished</item>
+    </plurals>
+    <plurals name="count_idle">
+        <item quantity="one">%1$d idle</item>
+        <item quantity="other">%1$d idle</item>
+    </plurals>
+    <string name="section_done">Finished</string>
+    <string name="all_hosts">All</string>
+    <string name="agent_location">%1$s · %2$s › %3$s</string>
+
+    <string name="host_disconnected">Not connected</string>
+    <string name="host_connecting">Connecting…</string>
+    <string name="host_connected_pq">Connected · post-quantum</string>
+    <string name="host_connected_classic">Connected · classic key exchange</string>
+    <string name="host_connected_no_herdr">Connected · herdr is not running</string>
+    <string name="host_unauthorized">Waiting for this phone to be authorized</string>
+    <plurals name="via_jumps">
+        <item quantity="one">via %1$d jump host</item>
+        <item quantity="other">via %1$d jump hosts</item>
+    </plurals>
+    <plurals name="hosts_connected">
+        <item quantity="one">%1$d of %2$d connected</item>
+        <item quantity="other">%1$d of %2$d connected</item>
+    </plurals>
+    <string name="hosts_empty_title">No hosts yet</string>
+    <plurals name="agent_count">
+        <item quantity="one">%1$d agent</item>
+        <item quantity="other">%1$d agents</item>
+    </plurals>
+    <string name="remove_host">Remove host</string>
+    <string name="remove_host_title">Remove %1$s?</string>
+    <string name="remove_host_text">The phone forgets this host. To revoke its key too, remove the kelpie-device line from ~/.ssh/authorized_keys on the host.</string>
+
+    <string name="add_host_intro">On the machine, run this and scan the code it prints, or paste the text below it:</string>
+    <string name="allow_camera">Allow camera to scan</string>
+    <string name="pairing_code">Pairing code</string>
+    <string name="pairing_instructions">Authorize this phone on %1$s: paste the key below into the waiting kelpie-bridge pair, or run kelpie-bridge devices authorize \'&lt;key&gt;\'.</string>
+    <string name="pairing_jump_instructions">This host is reached through jump hosts: kelpie-bridge pair prints the line to add to their authorized_keys too.</string>
+    <string name="pairing_connected_title">Paired</string>
+    <string name="pairing_connected">Its agents now appear in the inbox.</string>
+    <string name="key_fingerprint">This phone\'s key: %1$s</string>
+
+    <string name="select_agent">Select an agent, or start a new session with +.</string>
+    <string name="select_host">Select a host to see its connection and this phone\'s key.</string>
+    <string name="full_screen">Full screen</string>
+    <string name="exit_full_screen">Exit full screen</string>
+    <string name="hide_controls">Hide keys and reply</string>
+    <string name="show_controls">Show keys and reply</string>
+
+    <string name="new_session">New session</string>
+    <string name="new_session_no_hosts">No connected host can start sessions. Hosts need kelpie-bridge with sessions enabled (the default).</string>
+    <string name="host">Host</string>
+    <string name="agent">Agent</string>
+    <string name="more_agents">More agents</string>
+    <string name="directory">Directory</string>
+    <string name="open_in">Open in</string>
+    <string name="new_workspace">New workspace</string>
+    <string name="tab_in">Tab in %1$s</string>
+    <string name="first_message">First message (optional)</string>
+    <string name="first_message_hint">What should the agent do?</string>
+    <string name="starting_agent">Starting %1$s…</string>
+    <string name="start">Start</string>
+    <string name="start_agent">Start %1$s</string>
+    <string name="retry">Retry</string>
+
+    <string name="loading_output">Loading…</string>
+    <string name="reply_hint">Reply</string>
+</resources>

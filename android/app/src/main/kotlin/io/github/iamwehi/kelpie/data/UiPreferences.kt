@@ -1,0 +1,42 @@
+package io.github.iamwehi.kelpie.data
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+/** Small UI choices worth remembering: terminal text size, and what the last session used. */
+class UiPreferences(private val store: DataStore<Preferences>) {
+    /** Terminal text size in sp. */
+    val terminalFontSize: Flow<Float> = store.data.map { it[FONT_SIZE] ?: DEFAULT_FONT_SIZE }
+
+    suspend fun setTerminalFontSize(sp: Float) {
+        store.edit { it[FONT_SIZE] = sp.coerceIn(MIN_FONT_SIZE, MAX_FONT_SIZE) }
+    }
+
+    /** The agent and directory last used to start a session on [hostId]. */
+    suspend fun lastSession(hostId: String): Pair<String?, String?> {
+        val prefs = store.data.first()
+        return prefs[agentKey(hostId)] to prefs[dirKey(hostId)]
+    }
+
+    suspend fun rememberSession(hostId: String, agent: String, directory: String) {
+        store.edit {
+            it[agentKey(hostId)] = agent
+            it[dirKey(hostId)] = directory
+        }
+    }
+
+    companion object {
+        const val DEFAULT_FONT_SIZE = 12f
+        const val MIN_FONT_SIZE = 6f
+        const val MAX_FONT_SIZE = 28f
+        private val FONT_SIZE = floatPreferencesKey("terminal_font_sp")
+        private fun agentKey(hostId: String) = stringPreferencesKey("session_agent_$hostId")
+        private fun dirKey(hostId: String) = stringPreferencesKey("session_dir_$hostId")
+    }
+}

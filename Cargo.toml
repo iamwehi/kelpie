@@ -1,0 +1,76 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/kelpie-proto",
+    "crates/kelpie-herdr",
+    "crates/kelpie-bridge",
+    "crates/kelpie-core",
+    "crates/kelpie-cli",
+    "tools/uniffi-bindgen",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/iamwehi/kelpie"
+publish = false
+
+# Versions are pinned exactly; see docs/VERSIONS.md.
+[workspace.dependencies]
+
+kelpie-proto = { path = "crates/kelpie-proto" }
+kelpie-herdr = { path = "crates/kelpie-herdr" }
+kelpie-core = { path = "crates/kelpie-core" }
+
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "tracing"] }
+bytes = "=1.12.2"
+clap = { version = "=4.6.10", features = ["derive"] }
+dirs = "=7.0.0"
+getrandom = "=0.4.3"
+futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
+http = "=1.6.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.0", features = ["client", "http1"] }
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
+rand = "=0.10.4"
+russh = { version = "=0.65.4", default-features = false, features = ["ring"] }
+qrcode = { version = "=0.15.0", default-features = false, features = ["std"] }
+regress = "=0.12.0"
+rustix = { version = "=1.1.6", features = ["system"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.11.3"
+tempfile = "=3.27.0"
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "net", "io-util", "time", "sync", "signal", "fs"] }
+tokio-util = "=0.7.20"
+toml = "=1.2.3"
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
+uniffi = { version = "=0.33.0" }
+zeroize = "=1.9.2"
+
+# Build-time only (herdr type generation).
+prettyplease = "=0.2.37"
+schemars = "=0.8.22"
+syn = "=2.0.119"
+typify = "=0.10.2"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

@@ -1,0 +1,7 @@
+target/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+android/
+.git/
+third_party/downloads/

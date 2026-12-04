@@ -1,0 +1,586 @@
+//! Several bridges at once: one connection loop per host, each with its own state, merged into a
+//! single agent list (the app's inbox).
+//!
+//! Hosts are connected only between [`HostManager::start`] and [`HostManager::stop`] (the app
+//! calls these when it comes to the foreground and leaves it). Every change is reported through a
+//! [`Listener`].
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use kelpie_proto::{
+    Agent, Event, NewSession, PaneInput, PaneOutput, SessionOptions, SessionStarted,
+};
+use tokio::task::JoinHandle;
+
+use crate::{
+    BridgeClient, ClientError,
+    ssh::{ClientKey, SshConnector, SshError, SshTarget},
+    transport::{Connector, UnixConnector},
+};
+
+/// How to reach a bridge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Transport {
+    /// Over SSH (the app's only transport).
+    Ssh(SshTarget),
+    /// A bridge socket on this machine (desktop clients and tests).
+    Local(PathBuf),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostConfig {
+    /// Bridge id from pairing; a bridge answering with another id is refused.
+    pub id: String,
+    /// Name to show.
+    pub label: String,
+    /// Route to the bridge.
+    pub transport: Transport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostStatus {
+    /// Not connecting (the manager is stopped).
+    Disconnected,
+    Connecting,
+    /// Connected and receiving events.
+    Connected,
+    /// The host refused this device's key: it has not been authorized yet (or was revoked).
+    /// Retries continue, so the host connects as soon as the key is authorized.
+    Unauthorized,
+    /// The last attempt failed; a retry is scheduled.
+    Error(String),
+}
+
+/// What the app shows about one host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostState {
+    pub id: String,
+    pub label: String,
+    pub status: HostStatus,
+    /// The bridge's connection to herdr, as last reported.
+    pub herdr_connected: bool,
+    /// Whether every SSH hop uses post-quantum key exchange; `None` until connected over SSH.
+    pub post_quantum: Option<bool>,
+    /// The bridge lets the app start agents (capability `sessions`), as last reported.
+    pub sessions: bool,
+}
+
+/// One agent in the merged list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostAgent {
+    pub host_id: String,
+    pub host_label: String,
+    /// The agent as the bridge reports it.
+    pub agent: Agent,
+}
+
+/// Receives state changes. Called from the manager's threads; implementations must not block.
+pub trait Listener: Send + Sync {
+    /// The state of every host, in id order.
+    fn hosts_changed(&self, hosts: Vec<HostState>);
+    /// Every agent of every host: most urgent status first, then longest in that status.
+    fn agents_changed(&self, agents: Vec<HostAgent>);
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HostError {
+    /// No host with this id.
+    #[error("unknown host {0}")]
+    UnknownHost(String),
+    #[error(transparent)]
+    Client(#[from] ClientError),
+}
+
+struct Host {
+    config: HostConfig,
+    client: BridgeClient,
+    ssh: Option<Arc<SshConnector>>,
+    state: HostState,
+    agents: BTreeMap<String, Agent>,
+    task: Option<JoinHandle<()>>,
+}
+
+struct Inner {
+    key: ClientKey,
+    device_id: String,
+    listener: Arc<dyn Listener>,
+    hosts: Mutex<BTreeMap<String, Host>>,
+    running: Mutex<bool>,
+}
+
+pub struct HostManager {
+    inner: Arc<Inner>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl std::fmt::Debug for HostManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostManager")
+            .field("device_id", &self.inner.device_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HostManager {
+    /// A manager that authenticates with `key`, identifies as `device_id` and runs its connection
+    /// loops on `runtime`.
+    pub fn new(
+        key: ClientKey,
+        device_id: impl Into<String>,
+        listener: Arc<dyn Listener>,
+        runtime: tokio::runtime::Handle,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                key,
+                device_id: device_id.into(),
+                listener,
+                hosts: Mutex::new(BTreeMap::new()),
+                running: Mutex::new(false),
+            }),
+            runtime,
+        }
+    }
+
+    /// Replaces the set of hosts. Unchanged hosts keep their connections; removed hosts are
+    /// disconnected.
+    pub fn set_hosts(&self, configs: Vec<HostConfig>) -> Result<(), SshError> {
+        let ids: BTreeSet<String> = configs.iter().map(|c| c.id.clone()).collect();
+        let changed: Vec<HostConfig> = {
+            let hosts = self.inner.hosts.lock().expect("hosts lock");
+            configs
+                .into_iter()
+                .filter(|c| hosts.get(&c.id).is_none_or(|h| h.config != *c))
+                .collect()
+        };
+        let built = changed
+            .into_iter()
+            .map(|c| self.build(c))
+            .collect::<Result<Vec<_>, _>>()?;
+        {
+            let mut hosts = self.inner.hosts.lock().expect("hosts lock");
+            let removed: Vec<String> = hosts
+                .keys()
+                .filter(|id| !ids.contains(*id))
+                .cloned()
+                .collect();
+            for id in removed {
+                if let Some(host) = hosts.remove(&id) {
+                    abort(host);
+                }
+            }
+            for host in built {
+                if let Some(old) = hosts.insert(host.config.id.clone(), host) {
+                    abort(old);
+                }
+            }
+        }
+        if *self.inner.running.lock().expect("running lock") {
+            self.spawn_missing();
+        }
+        self.notify();
+        Ok(())
+    }
+
+    fn build(&self, config: HostConfig) -> Result<Host, SshError> {
+        let (connector, ssh): (Arc<dyn Connector>, _) = match &config.transport {
+            Transport::Ssh(target) => {
+                let ssh = Arc::new(SshConnector::new(target.clone(), self.inner.key.clone())?);
+                (ssh.clone(), Some(ssh))
+            }
+            Transport::Local(path) => (Arc::new(UnixConnector::new(path.clone())), None),
+        };
+        Ok(Host {
+            client: BridgeClient::new(connector, self.inner.device_id.clone()),
+            ssh,
+            state: HostState {
+                id: config.id.clone(),
+                label: config.label.clone(),
+                status: HostStatus::Disconnected,
+                herdr_connected: false,
+                post_quantum: None,
+                sessions: false,
+            },
+            agents: BTreeMap::new(),
+            task: None,
+            config,
+        })
+    }
+
+    pub fn start(&self) {
+        *self.inner.running.lock().expect("running lock") = true;
+        self.spawn_missing();
+    }
+
+    /// Stops every connection. Agents stay listed with their last known status.
+    pub fn stop(&self) {
+        *self.inner.running.lock().expect("running lock") = false;
+        {
+            let mut hosts = self.inner.hosts.lock().expect("hosts lock");
+            for host in hosts.values_mut() {
+                if let Some(task) = host.task.take() {
+                    task.abort();
+                }
+                host.state.status = HostStatus::Disconnected;
+            }
+        }
+        self.notify();
+    }
+
+    /// Reconnects every host now, skipping any pending retry delay.
+    pub fn refresh(&self) {
+        {
+            let mut hosts = self.inner.hosts.lock().expect("hosts lock");
+            for host in hosts.values_mut() {
+                if let Some(task) = host.task.take() {
+                    task.abort();
+                }
+            }
+        }
+        if *self.inner.running.lock().expect("running lock") {
+            self.spawn_missing();
+        }
+    }
+
+    fn spawn_missing(&self) {
+        let mut hosts = self.inner.hosts.lock().expect("hosts lock");
+        for (id, host) in hosts.iter_mut() {
+            if host.task.is_none() {
+                let inner = self.inner.clone();
+                host.task = Some(self.runtime.spawn(host_loop(inner, id.clone())));
+            }
+        }
+    }
+
+    fn client(&self, host_id: &str) -> Result<BridgeClient, HostError> {
+        self.inner
+            .hosts
+            .lock()
+            .expect("hosts lock")
+            .get(host_id)
+            .map(|h| h.client.clone())
+            .ok_or_else(|| HostError::UnknownHost(host_id.to_owned()))
+    }
+
+    /// The visible screen of a pane, or `history_lines` of history.
+    pub async fn output(
+        &self,
+        host_id: &str,
+        pane_id: &str,
+        history_lines: Option<u32>,
+    ) -> Result<PaneOutput, HostError> {
+        Ok(self.client(host_id)?.output(pane_id, history_lines).await?)
+    }
+
+    /// Sends text and keys to a pane.
+    pub async fn input(
+        &self,
+        host_id: &str,
+        pane_id: &str,
+        input: &PaneInput,
+    ) -> Result<(), HostError> {
+        Ok(self.client(host_id)?.input(pane_id, input).await?)
+    }
+
+    /// What the host offers for a new session.
+    pub async fn session_options(&self, host_id: &str) -> Result<SessionOptions, HostError> {
+        Ok(self.client(host_id)?.session_options().await?)
+    }
+
+    /// Starts an agent on a host.
+    pub async fn start_session(
+        &self,
+        host_id: &str,
+        session: &NewSession,
+    ) -> Result<SessionStarted, HostError> {
+        Ok(self.client(host_id)?.start_session(session).await?)
+    }
+
+    fn notify(&self) {
+        notify(&self.inner);
+    }
+}
+
+impl Drop for HostManager {
+    fn drop(&mut self) {
+        let mut hosts = self.inner.hosts.lock().expect("hosts lock");
+        for (_, host) in std::mem::take(&mut *hosts) {
+            abort(host);
+        }
+    }
+}
+
+fn abort(host: Host) {
+    if let Some(task) = host.task {
+        task.abort();
+    }
+}
+
+fn notify(inner: &Inner) {
+    let (states, mut agents) = {
+        let hosts = inner.hosts.lock().expect("hosts lock");
+        let states: Vec<HostState> = hosts.values().map(|h| h.state.clone()).collect();
+        let agents: Vec<HostAgent> = hosts
+            .values()
+            .flat_map(|h| {
+                h.agents.values().map(|a| HostAgent {
+                    host_id: h.config.id.clone(),
+                    host_label: h.config.label.clone(),
+                    agent: a.clone(),
+                })
+            })
+            .collect();
+        (states, agents)
+    };
+    agents.sort_by(|a, b| {
+        (
+            a.agent.status.priority(),
+            a.agent.status_since_ms,
+            &a.host_label,
+            &a.agent.pane_id,
+        )
+            .cmp(&(
+                b.agent.status.priority(),
+                b.agent.status_since_ms,
+                &b.host_label,
+                &b.agent.pane_id,
+            ))
+    });
+    inner.listener.hosts_changed(states);
+    inner.listener.agents_changed(agents);
+}
+
+fn update(inner: &Inner, host_id: &str, change: impl FnOnce(&mut Host)) {
+    {
+        let mut hosts = inner.hosts.lock().expect("hosts lock");
+        let Some(host) = hosts.get_mut(host_id) else {
+            return;
+        };
+        change(host);
+    }
+    notify(inner);
+}
+
+async fn host_loop(inner: Arc<Inner>, host_id: String) {
+    let mut delay = MIN_RETRY;
+    loop {
+        update(&inner, &host_id, |h| {
+            // A retry does not hide "connected" or "waiting for authorization".
+            if !matches!(
+                h.state.status,
+                HostStatus::Connected | HostStatus::Unauthorized
+            ) {
+                h.state.status = HostStatus::Connecting;
+            }
+        });
+        match host_session(&inner, &host_id).await {
+            // The bridge asked for a resync or ended the stream: reconnect at once.
+            Ok(()) => delay = MIN_RETRY,
+            Err(error) => {
+                tracing::info!(host = %host_id, %error, "host connection failed");
+                update(&inner, &host_id, |h| {
+                    h.state.status = status_after(&h.state.status, &error);
+                });
+                tokio::time::sleep(jitter(delay)).await;
+                delay = (delay * 2).min(MAX_RETRY);
+            }
+        }
+    }
+}
+
+const MIN_RETRY: Duration = Duration::from_millis(500);
+const MAX_RETRY: Duration = Duration::from_secs(30);
+
+/// A random delay in `[delay/2, delay]`.
+fn jitter(delay: Duration) -> Duration {
+    let mut bytes = [0u8; 2];
+    let fraction = match getrandom::fill(&mut bytes) {
+        Ok(()) => f64::from(u16::from_le_bytes(bytes)) / f64::from(u16::MAX),
+        Err(_) => 1.0,
+    };
+    delay.mul_f64(0.5 + fraction / 2.0)
+}
+
+#[derive(Debug, thiserror::Error)]
+enum SessionError {
+    #[error(transparent)]
+    Client(#[from] ClientError),
+    #[error(transparent)]
+    Ssh(#[from] SshError),
+    #[error("a different bridge answers here (host id {found}); pair this machine again")]
+    WrongBridge { found: String },
+}
+
+fn status_after(previous: &HostStatus, error: &SessionError) -> HostStatus {
+    match error.ssh() {
+        Some(SshError::AuthRejected { .. }) => HostStatus::Unauthorized,
+        // While the key is not authorized yet, OpenSSH (PerSourcePenalties) starts dropping this
+        // phone's connections before authentication; that is still "waiting for authorization".
+        Some(SshError::Protocol { .. }) if *previous == HostStatus::Unauthorized => {
+            HostStatus::Unauthorized
+        }
+        _ => HostStatus::Error(error.to_string()),
+    }
+}
+
+impl SessionError {
+    fn ssh(&self) -> Option<&SshError> {
+        match self {
+            Self::Ssh(e) => Some(e),
+            Self::Client(ClientError::Connect(e)) => {
+                e.get_ref().and_then(|e| e.downcast_ref::<SshError>())
+            }
+            _ => None,
+        }
+    }
+}
+
+async fn host_session(inner: &Inner, host_id: &str) -> Result<(), SessionError> {
+    let (client, ssh, expected_id) = {
+        let hosts = inner.hosts.lock().expect("hosts lock");
+        let Some(host) = hosts.get(host_id) else {
+            return Ok(());
+        };
+        (
+            host.client.clone(),
+            host.ssh.clone(),
+            host.config.id.clone(),
+        )
+    };
+    let info = client.info().await?;
+    if info.host_id != expected_id {
+        return Err(SessionError::WrongBridge {
+            found: info.host_id,
+        });
+    }
+    let post_quantum = match &ssh {
+        Some(ssh) => Some(ssh.security().await?.iter().all(|h| h.post_quantum())),
+        None => None,
+    };
+    let list = client.agents().await?;
+    let mut events = client.events(Some(&list.cursor)).await?;
+    update(inner, host_id, |h| {
+        h.state.status = HostStatus::Connected;
+        h.state.herdr_connected = info.herdr.connected;
+        h.state.sessions = info.capabilities.iter().any(|c| c == "sessions");
+        h.state.post_quantum = post_quantum;
+        h.agents = list
+            .agents
+            .into_iter()
+            .map(|a| (a.pane_id.clone(), a))
+            .collect();
+    });
+    while let Some(received) = events.next().await? {
+        match received.event {
+            Event::Agent(agent) => update(inner, host_id, |h| {
+                h.agents.insert(agent.pane_id.clone(), agent);
+            }),
+            Event::AgentRemoved(removed) => update(inner, host_id, |h| {
+                h.agents.remove(&removed.pane_id);
+            }),
+            Event::Herdr(herdr) => update(inner, host_id, |h| {
+                h.state.herdr_connected = herdr.connected;
+            }),
+            Event::Resync => return Ok(()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ssh(error: SshError) -> SessionError {
+        SessionError::Client(ClientError::Connect(std::io::Error::other(error)))
+    }
+
+    #[test]
+    fn dropped_connections_keep_waiting_for_authorization() {
+        let hop = || "dev@box:22".to_owned();
+        let rejected = ssh(SshError::AuthRejected { hop: hop() });
+        let dropped = ssh(SshError::Protocol {
+            hop: hop(),
+            source: russh::Error::Disconnect,
+        });
+        assert_eq!(
+            status_after(&HostStatus::Connecting, &rejected),
+            HostStatus::Unauthorized
+        );
+        assert_eq!(
+            status_after(&HostStatus::Unauthorized, &dropped),
+            HostStatus::Unauthorized
+        );
+        assert!(matches!(
+            status_after(&HostStatus::Connecting, &dropped),
+            HostStatus::Error(_)
+        ));
+        let mismatch = ssh(SshError::HostKeyMismatch {
+            hop: hop(),
+            expected: "SHA256:a".into(),
+            actual: "SHA256:b".into(),
+        });
+        assert!(matches!(
+            status_after(&HostStatus::Unauthorized, &mismatch),
+            HostStatus::Error(_)
+        ));
+    }
+
+    #[test]
+    fn jitter_stays_between_half_and_the_full_delay() {
+        let delay = Duration::from_secs(1);
+        for _ in 0..200 {
+            let sample = jitter(delay);
+            assert!(
+                (delay / 2..=delay).contains(&sample),
+                "{sample:?} outside {delay:?}"
+            );
+        }
+        assert_eq!(jitter(Duration::ZERO), Duration::ZERO);
+    }
+
+    #[test]
+    fn status_after_wrong_bridge_rejected_keys_and_client_errors() {
+        let wrong = SessionError::WrongBridge {
+            found: "other-host".into(),
+        };
+        let expected =
+            "a different bridge answers here (host id other-host); pair this machine again";
+        for previous in [
+            HostStatus::Disconnected,
+            HostStatus::Connecting,
+            HostStatus::Connected,
+            HostStatus::Unauthorized,
+            HostStatus::Error("earlier".into()),
+        ] {
+            match status_after(&previous, &wrong) {
+                HostStatus::Error(message) => assert_eq!(message, expected),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        let rejected = SessionError::Ssh(SshError::AuthRejected {
+            hop: "dev@box:22".into(),
+        });
+        for previous in [
+            HostStatus::Connecting,
+            HostStatus::Unauthorized,
+            HostStatus::Error("earlier".into()),
+        ] {
+            assert_eq!(status_after(&previous, &rejected), HostStatus::Unauthorized);
+        }
+
+        let decode = SessionError::Client(ClientError::Decode(
+            serde_json::from_str::<u8>("no").unwrap_err(),
+        ));
+        assert!(matches!(
+            status_after(&HostStatus::Unauthorized, &decode),
+            HostStatus::Error(_)
+        ));
+    }
+}

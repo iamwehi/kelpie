@@ -1,0 +1,164 @@
+//! Runs the bridge: herdr sync plus the API on its unix socket.
+
+use std::{
+    fs, io,
+    os::unix::fs::{FileTypeExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use kelpie_herdr::{Client, socket::SocketLookup};
+use tokio::net::UnixListener;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    api::{self, AppState, Identity},
+    config::{Config, ConfigError},
+    sessions::SessionPolicy,
+    state::{Store, system_clock},
+    sync,
+};
+
+/// Everything needed to run a bridge.
+#[derive(Debug, Clone)]
+pub struct BridgeOptions {
+    pub host_id: String,
+    pub host_label: String,
+    /// herdr's API socket.
+    pub herdr_socket: PathBuf,
+    /// Where to serve the API.
+    pub api_socket: PathBuf,
+    /// Events retained for resuming clients.
+    pub event_buffer: usize,
+    /// Which agents the app may start.
+    pub sessions: SessionPolicy,
+}
+
+/// Errors starting or running the bridge.
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    /// Bad or missing configuration.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    /// herdr's socket could not be located.
+    #[error("cannot locate herdr's socket (no home directory); set [herdr] socket in the config")]
+    NoHerdrSocket,
+    /// Another bridge already serves the socket.
+    #[error("another kelpie-bridge is already listening on {0}")]
+    InUse(PathBuf),
+    /// Something that is not a socket occupies the path.
+    #[error("{0} exists and is not a socket; refusing to replace it")]
+    NotASocket(PathBuf),
+    /// Socket setup failed.
+    #[error("cannot listen on {path}: {source}")]
+    Listen { path: PathBuf, source: io::Error },
+}
+
+impl BridgeOptions {
+    /// Options from a loaded configuration.
+    pub fn from_config(config: &Config) -> Result<Self, ServeError> {
+        let lookup = SocketLookup {
+            path: config.herdr.socket.as_deref(),
+            session: config.herdr.session.as_deref(),
+        };
+        Ok(Self {
+            host_id: config.host_id.clone(),
+            host_label: config.host_label.clone(),
+            herdr_socket: kelpie_herdr::socket::resolve(&lookup)
+                .ok_or(ServeError::NoHerdrSocket)?,
+            api_socket: config.socket_path()?,
+            event_buffer: config.api.event_buffer,
+            sessions: SessionPolicy::from_config(&config.sessions),
+        })
+    }
+}
+
+/// Runs until `shutdown` is cancelled, then removes the socket.
+pub async fn run(options: BridgeOptions, shutdown: CancellationToken) -> Result<(), ServeError> {
+    let listener = bind(&options.api_socket)?;
+    tracing::info!(socket = %options.api_socket.display(), herdr = %options.herdr_socket.display(), "kelpie-bridge listening");
+
+    let store = Arc::new(Store::new(options.event_buffer, system_clock()));
+    let herdr = Client::new(&options.herdr_socket);
+    let sync = tokio::spawn(sync::run(herdr.clone(), store.clone(), shutdown.clone()));
+    let identity = Arc::new(Identity {
+        host_id: options.host_id,
+        host_label: options.host_label,
+    });
+    let app = api::router(AppState {
+        store,
+        identity,
+        herdr,
+        sessions: Arc::new(options.sessions),
+        shutdown: shutdown.clone(),
+    });
+
+    let served = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown.clone().cancelled_owned())
+        .await;
+    shutdown.cancel();
+    let _ = sync.await;
+    let _ = fs::remove_file(&options.api_socket);
+    served.map_err(|source| ServeError::Listen {
+        path: options.api_socket,
+        source,
+    })
+}
+
+/// Binds the API socket: parent directory 0700, socket 0600. A stale socket left by a crashed
+/// bridge is replaced; a live one is not.
+fn bind(path: &Path) -> Result<UnixListener, ServeError> {
+    let listen_err = |source| ServeError::Listen {
+        path: path.to_owned(),
+        source,
+    };
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(listen_err)?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(listen_err)?;
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.file_type().is_socket() => {
+            return Err(ServeError::NotASocket(path.to_owned()));
+        }
+        Ok(_) => match std::os::unix::net::UnixStream::connect(path) {
+            Ok(_) => return Err(ServeError::InUse(path.to_owned())),
+            Err(_) => fs::remove_file(path).map_err(listen_err)?,
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(listen_err(e)),
+    }
+    let listener = UnixListener::bind(path).map_err(listen_err)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(listen_err)?;
+    Ok(listener)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn bind_sets_permissions_and_handles_stale_and_live_sockets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run").join("bridge.sock");
+        let live = bind(&path).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert!(matches!(bind(&path), Err(ServeError::InUse(_))));
+        drop(live); // leaves a stale socket file behind
+        bind(&path).unwrap();
+
+        let file = dir.path().join("plain");
+        fs::write(&file, "x").unwrap();
+        assert!(matches!(bind(&file), Err(ServeError::NotASocket(_))));
+    }
+}
