@@ -1,0 +1,25 @@
+name: Set up Rust
+description: >-
+  Installs the toolchain from rust-toolchain.toml (plus any extra targets) and restores the Cargo
+  cache. Caches are saved from main only; branches, pull requests and release tags restore them.
+  The cache key is shared across workflows, so release.yml starts from what ci.yml built.
+inputs:
+  cache-key:
+    description: Cache name, e.g. `rust` or `bridge-x86_64-unknown-linux-gnu`.
+    required: true
+  targets:
+    description: Extra Rust targets to add, space-separated.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        rustup toolchain install
+        if [[ -n "$TARGETS" ]]; then rustup target add $TARGETS; fi
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: ${{ inputs.cache-key }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}

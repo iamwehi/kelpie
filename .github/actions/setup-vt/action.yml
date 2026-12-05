@@ -1,0 +1,29 @@
+name: Set up libghostty-vt
+description: >-
+  Installs the pinned Zig and fetches the pinned libghostty-vt sources (both checksum-verified),
+  and points kelpie-core's build at a libghostty-vt cache directory, so the Zig build runs once
+  per target instead of once per Cargo profile and ABI.
+inputs:
+  cache-key:
+    description: Name of the job's cache (each job builds different targets).
+    required: true
+  persist:
+    description: >-
+      Keep built libraries across runs with actions/cache. Off for releases, which build from
+      source (debug and release variants still share one build within the job).
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        echo "ZIG=$(ZIG_HOME="$RUNNER_TEMP/zig" scripts/install-zig.sh)" >> "$GITHUB_ENV"
+        scripts/fetch-libghostty-vt.sh
+        echo "KELPIE_LIBGHOSTTY_CACHE=$RUNNER_TEMP/libghostty-vt" >> "$GITHUB_ENV"
+    - if: inputs.persist == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/libghostty-vt
+        # build.rs keys each library by version, features, Zig version, target and NDK; these
+        # files hold those pins (the NDK's is in setup-android).
+        key: libghostty-vt-${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-zig.sh', 'scripts/fetch-libghostty-vt.sh', 'crates/kelpie-core/build.rs', '.github/actions/setup-android/action.yml') }}

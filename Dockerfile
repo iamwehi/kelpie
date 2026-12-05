@@ -4,8 +4,13 @@
 # Build from the repository root:
 #   docker build -t kelpie-bridge .
 # Run it with the herdr socket and a config directory mounted; see README.md.
+#
+# CI passes `--build-arg BRIDGE=prebuilt` to package a bridge it has already built, from
+# dist/docker/<arch>/kelpie-bridge (arch as in TARGETARCH: amd64, arm64), instead of compiling
+# it again here.
+ARG BRIDGE=source
 
-FROM docker.io/library/rust:1.100.1-slim-trixie AS build
+FROM docker.io/library/rust:1.100.1-slim-trixie AS source
 WORKDIR /src
 COPY . .
 # The toolchain file also asks for Android targets, which this build does not need.
@@ -14,6 +19,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --locked --release -p kelpie-bridge \
     && cp target/release/kelpie-bridge /kelpie-bridge
+
+FROM scratch AS prebuilt
+ARG TARGETARCH
+COPY --chmod=0755 dist/docker/${TARGETARCH}/kelpie-bridge /kelpie-bridge
+
+FROM ${BRIDGE} AS bridge
 
 FROM docker.io/library/debian:trixie-slim
 ARG VERSION=dev
@@ -38,7 +49,7 @@ RUN apt-get update \
     && useradd --create-home --uid 1000 --shell /usr/sbin/nologin kelpie \
     && install -d -o kelpie -g kelpie -m 0700 /home/kelpie/.ssh /run/kelpie
 
-COPY --from=build /kelpie-bridge /usr/local/bin/kelpie-bridge
+COPY --from=bridge /kelpie-bridge /usr/local/bin/kelpie-bridge
 
 LABEL org.opencontainers.image.title="Kelpie bridge" \
       org.opencontainers.image.description="Expose herdr agents to the Kelpie Android app" \
