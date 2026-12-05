@@ -217,6 +217,7 @@ impl Bridge {
             sessions: Default::default(),
             uploads: Default::default(),
             transcripts: Default::default(),
+            terminal: Default::default(),
             push: Default::default(),
         };
         let shutdown = CancellationToken::new();

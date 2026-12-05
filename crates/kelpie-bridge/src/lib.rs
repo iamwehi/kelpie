@@ -10,6 +10,7 @@ mod server;
 pub mod sessions;
 mod state;
 mod sync;
+pub mod terminal;
 pub mod transcript;
 pub mod uploads;
 

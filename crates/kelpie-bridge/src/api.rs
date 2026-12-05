@@ -6,8 +6,9 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{
-        DefaultBodyLimit, Path, Query, State,
+        DefaultBodyLimit, Path, Query, State, WebSocketUpgrade,
         rejection::{BytesRejection, JsonRejection},
+        ws::rejection::WebSocketUpgradeRejection,
     },
     http::{HeaderMap, StatusCode, header},
     response::{
@@ -20,9 +21,10 @@ use futures_util::{Stream, StreamExt};
 use kelpie_herdr::launch::StartError;
 use kelpie_herdr::{CallError, Client};
 use kelpie_proto::{
-    AgentList, Info, MAX_INPUT_KEYS, MAX_INPUT_TEXT, MAX_OUTPUT_LINES, NewSession, NewUpload,
-    PROBLEM_CONTENT_TYPE, PaneInput, PaneOutput, Problem, PushSubscription, SessionOptions,
-    SessionStarted, Transcript, UploadProgress, UploadStarted, Uploaded, keys::is_valid_key,
+    AgentList, Info, MAX_INPUT_KEYS, MAX_INPUT_TEXT, MAX_OUTPUT_LINES, MAX_TERMINAL_MESSAGE,
+    NewSession, NewUpload, PROBLEM_CONTENT_TYPE, PaneInput, PaneOutput, Problem, PushSubscription,
+    SessionOptions, SessionStarted, Transcript, UploadProgress, UploadStarted, Uploaded,
+    keys::is_valid_key,
 };
 use serde::Deserialize;
 
@@ -32,6 +34,7 @@ use crate::{
     push::{Push, PushError},
     sessions::{self, SessionError, SessionPolicy},
     state::Store,
+    terminal::{self, TerminalError, TerminalPolicy},
     transcript::{self, TranscriptError, TranscriptPolicy},
     uploads::{CHUNK_BYTES, UploadError, Uploads},
 };
@@ -51,6 +54,7 @@ pub(crate) struct AppState {
     pub(crate) sessions: Arc<SessionPolicy>,
     pub(crate) uploads: Arc<Uploads>,
     pub(crate) transcripts: Arc<TranscriptPolicy>,
+    pub(crate) terminal: Arc<TerminalPolicy>,
     /// Push notifications; `None` when off.
     pub(crate) push: Option<Arc<Push>>,
     /// Cancelled at shutdown; ends open event streams so graceful shutdown can complete.
@@ -65,6 +69,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v1/panes/{id}", delete(close_pane))
         .route("/v1/panes/{id}/output", get(output))
         .route("/v1/panes/{id}/transcript", get(pane_transcript))
+        .route("/v1/panes/{id}/terminal", get(pane_terminal))
         .route(
             "/v1/panes/{id}/input",
             post(input).layer(DefaultBodyLimit::max(MAX_INPUT_TEXT * 4 + 8 * 1024)),
@@ -180,6 +185,19 @@ impl From<TranscriptError> for ApiError {
     }
 }
 
+impl From<TerminalError> for ApiError {
+    fn from(e: TerminalError) -> Self {
+        let status = match &e {
+            TerminalError::Herdr(call) => return Self::from_call(call),
+            TerminalError::Disabled => StatusCode::FORBIDDEN,
+            TerminalError::BadSize => StatusCode::BAD_REQUEST,
+            TerminalError::TooMany => StatusCode::TOO_MANY_REQUESTS,
+            TerminalError::Spawn { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self::new(status, e.to_string())
+    }
+}
+
 impl From<UploadError> for ApiError {
     fn from(e: UploadError) -> Self {
         let status = match &e {
@@ -234,6 +252,9 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
     }
     if state.push.is_some() {
         capabilities.push("push".into());
+    }
+    if state.terminal.enabled() {
+        capabilities.push("terminal".into());
     }
     Json(Info {
         api_version: kelpie_proto::API_VERSION,
@@ -331,6 +352,38 @@ async fn pane_transcript(
     )
     .await?;
     Ok(Json(transcript))
+}
+
+#[derive(Debug, Deserialize)]
+struct TerminalQuery {
+    /// Initial size in cells.
+    cols: u16,
+    rows: u16,
+}
+
+/// `GET /v1/panes/{id}/terminal?cols=&rows=`: a WebSocket carrying the pane's live terminal (see
+/// [`terminal`]).
+async fn pane_terminal(
+    State(state): State<AppState>,
+    Path(pane_id): Path<String>,
+    query: Result<Query<TerminalQuery>, axum::extract::rejection::QueryRejection>,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Result<Response, ApiError> {
+    let Query(query) = query.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.body_text()))?;
+    let upgrade = upgrade.map_err(|e| ApiError::new(e.status(), e.body_text()))?;
+    let opened = terminal::open(
+        &state.herdr,
+        &state.terminal,
+        &pane_id,
+        query.cols,
+        query.rows,
+    )
+    .await?;
+    let shutdown = state.shutdown.clone();
+    Ok(upgrade
+        .max_message_size(MAX_TERMINAL_MESSAGE)
+        .max_frame_size(MAX_TERMINAL_MESSAGE)
+        .on_upgrade(move |socket| terminal::serve(socket, opened, shutdown)))
 }
 
 async fn input(

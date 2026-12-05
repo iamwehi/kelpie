@@ -18,12 +18,13 @@ use crate::{
     sessions::SessionPolicy,
     state::{Store, system_clock},
     sync,
+    terminal::TerminalPolicy,
     transcript::TranscriptPolicy,
     uploads::{UploadPolicy, Uploads},
 };
 
 /// Everything needed to run a bridge.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct BridgeOptions {
     pub host_id: String,
     pub host_label: String,
@@ -41,6 +42,8 @@ pub struct BridgeOptions {
     pub transcripts: TranscriptPolicy,
     /// Whether and when the app is notified.
     pub push: PushPolicy,
+    /// Whether the app may attach to terminals, and how.
+    pub terminal: TerminalPolicy,
 }
 
 /// Errors starting or running the bridge.
@@ -81,6 +84,7 @@ impl BridgeOptions {
             uploads: UploadPolicy::from_config(&config.uploads),
             transcripts: TranscriptPolicy::from_config(&config.transcripts),
             push: PushPolicy::from_config(&config.push, Config::push_state_path(config_path)),
+            terminal: TerminalPolicy::from_config(&config.terminal, &config.herdr),
         })
     }
 }
@@ -120,6 +124,7 @@ pub async fn run(options: BridgeOptions, shutdown: CancellationToken) -> Result<
         sessions: Arc::new(options.sessions),
         uploads: Arc::new(Uploads::new(options.uploads)),
         transcripts: Arc::new(options.transcripts),
+        terminal: Arc::new(options.terminal),
         push,
         shutdown: shutdown.clone(),
     });

@@ -50,6 +50,7 @@ async fn start(policy: SessionPolicy) -> Env {
             sessions: policy.with_timing(timing),
             uploads: Default::default(),
             transcripts: Default::default(),
+            terminal: Default::default(),
             push: Default::default(),
         },
         shutdown.clone(),

@@ -429,6 +429,32 @@ pub enum PushNotice {
     Unknown,
 }
 
+/// A control message on a terminal WebSocket (`GET /v1/panes/{id}/terminal`), sent as a text
+/// frame. Binary frames carry the terminal's bytes: output from the bridge, input from the app.
+/// Both sides ignore [`TerminalControl::Unknown`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TerminalControl {
+    /// App to bridge: the terminal's new size in cells.
+    Resize { cols: u16, rows: u16 },
+    /// Bridge to app: the attached process ended (the pane closed, or herdr went away). Its exit
+    /// code, if it exited normally. The bridge closes the socket after this.
+    Exit {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<i32>,
+    },
+    /// A message this side does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Terminal sizes a bridge accepts, in cells (query `cols`/`rows` and [`TerminalControl::Resize`]).
+pub const TERMINAL_COLS: std::ops::RangeInclusive<u16> = 2..=500;
+/// See [`TERMINAL_COLS`].
+pub const TERMINAL_ROWS: std::ops::RangeInclusive<u16> = 1..=300;
+/// Largest WebSocket message the bridge accepts on a terminal, in bytes.
+pub const MAX_TERMINAL_MESSAGE: usize = 64 * 1024;
+
 /// Largest `text` accepted by `POST /v1/panes/{id}/input`, in bytes.
 pub const MAX_INPUT_TEXT: usize = 16 * 1024;
 /// Most `keys` accepted by `POST /v1/panes/{id}/input`.

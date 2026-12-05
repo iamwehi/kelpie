@@ -1,12 +1,21 @@
-//! M1 acceptance against a real herdr: `cargo test -p kelpie-bridge --test real_herdr -- --ignored`.
+//! Acceptance against a real herdr (M1 status events, M5 terminal attach):
+//! `cargo test -p kelpie-bridge --test real_herdr -- --ignored`.
 //!
 //! Needs `herdr` (0.9.x) on `PATH` or in `$HERDR_BIN`. Runs an isolated headless server under a
 //! temporary `XDG_CONFIG_HOME`, so the user's own herdr session is never touched.
 
 use std::{process::Stdio, sync::Arc, time::Duration};
 
-use kelpie_bridge::BridgeOptions;
-use kelpie_core::{BridgeClient, transport::UnixConnector};
+use kelpie_bridge::{
+    BridgeOptions,
+    config::{HerdrConfig, TerminalConfig},
+    terminal::TerminalPolicy,
+};
+use kelpie_core::{
+    BridgeClient,
+    terminal::{TerminalEvent, TerminalOutput},
+    transport::UnixConnector,
+};
 use kelpie_herdr::Client;
 use kelpie_proto::{AgentStatus, Event};
 use serde_json::json;
@@ -65,6 +74,7 @@ async fn live_status_changes_from_real_herdr() {
         sessions: Default::default(),
         uploads: Default::default(),
         transcripts: Default::default(),
+        terminal: Default::default(),
         push: Default::default(),
     };
     let bridge = tokio::spawn(kelpie_bridge::run(options, shutdown.clone()));
@@ -106,4 +116,152 @@ async fn live_status_changes_from_real_herdr() {
 
     shutdown.cancel();
     bridge.await.unwrap().unwrap();
+}
+
+/// A headless herdr server under its own `XDG_CONFIG_HOME`, with one workspace.
+async fn herdr_server(dir: &std::path::Path) -> (Herdr, std::path::PathBuf, String) {
+    let bin = std::env::var("HERDR_BIN").unwrap_or_else(|_| "herdr".into());
+    let server = Herdr(
+        tokio::process::Command::new(bin)
+            .arg("server")
+            .env("XDG_CONFIG_HOME", dir)
+            .env_remove("HERDR_SOCKET_PATH")
+            .env_remove("HERDR_SESSION")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn herdr server"),
+    );
+    let socket = dir.join("herdr").join("herdr.sock");
+    let herdr = Client::new(&socket);
+    timeout(Duration::from_secs(10), async {
+        while herdr.ping().await.is_err() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("herdr server did not start");
+    herdr
+        .call("workspace.create", &json!({"label": "kelpie-terminal"}))
+        .await
+        .unwrap();
+    let pane = herdr.snapshot().await.unwrap().panes[0].pane_id.clone();
+    (server, socket, pane)
+}
+
+/// Reads terminal output until it contains `needle`.
+async fn read_until(output: &mut TerminalOutput, needle: &str) -> String {
+    let mut seen = String::new();
+    let found = timeout(Duration::from_secs(15), async {
+        while !seen.contains(needle) {
+            match output.next().await {
+                Ok(Some(TerminalEvent::Output(data))) => seen += &String::from_utf8_lossy(&data),
+                other => return Err(format!("{other:?}")),
+            }
+        }
+        Ok(())
+    })
+    .await;
+    match found {
+        Ok(Ok(())) => seen,
+        Ok(Err(end)) => panic!("terminal ended ({end}) before {needle:?}; saw {seen:?}"),
+        Err(_) => panic!("no {needle:?} within 15 s; saw {seen:?}"),
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a herdr binary"]
+async fn terminal_attaches_to_a_real_herdr_pane() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_server, socket, pane) = herdr_server(dir.path()).await;
+    let herdr_config = HerdrConfig {
+        socket: Some(socket.clone()),
+        session: None,
+    };
+    let api_socket = dir.path().join("bridge.sock");
+    let shutdown = CancellationToken::new();
+    let options = BridgeOptions {
+        host_id: "acceptance".into(),
+        host_label: "acceptance".into(),
+        herdr_socket: socket.clone(),
+        api_socket: api_socket.clone(),
+        event_buffer: 256,
+        sessions: Default::default(),
+        uploads: Default::default(),
+        transcripts: Default::default(),
+        // The real `herdr terminal attach`, without --takeover, finding the server through
+        // HERDR_SOCKET_PATH.
+        terminal: TerminalPolicy::from_config(
+            &TerminalConfig {
+                command: Some(vec![
+                    std::env::var("HERDR_BIN").unwrap_or_else(|_| "herdr".into()),
+                    "terminal".into(),
+                    "attach".into(),
+                    "{terminal_id}".into(),
+                ]),
+                ..TerminalConfig::default()
+            },
+            &herdr_config,
+        ),
+        push: Default::default(),
+    };
+    let bridge = tokio::spawn(kelpie_bridge::run(options, shutdown.clone()));
+    let client = BridgeClient::new(Arc::new(UnixConnector::new(api_socket)), "acceptance");
+    timeout(Duration::from_secs(10), async {
+        while client.info().await.is_err() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("bridge did not come up");
+
+    let (mut input, mut output) = client.terminal(&pane, 100, 30).await.unwrap().split();
+    // Typed into the attached terminal, the command runs in the herdr pane's own shell.
+    input.write(&b"echo kelpie-$((6*7))\r"[..]).await.unwrap();
+    read_until(&mut output, "kelpie-42").await;
+    let herdr = Client::new(&socket);
+    timeout(Duration::from_secs(10), async {
+        while !herdr.pane_read(&pane, None).await.unwrap().text.contains("kelpie-42") {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the pane's screen does not show what was typed in the attached terminal");
+
+    // Resizing: herdr redraws at the new size, but whether the pane's own pty follows is still
+    // open (a first run showed `stty size` keep the old size; see ROADMAP M5).
+    input.resize(90, 20).await.unwrap();
+
+    // A second client on the same terminal, while the first is attached (no --takeover).
+    let second = client.terminal(&pane, 100, 30).await.unwrap();
+    let (mut second_input, mut second_output) = second.split();
+    second_input.write(&b"echo second-$((2*3))\r"[..]).await.unwrap();
+    let second_seen = timeout(Duration::from_secs(10), read_until_or_end(&mut second_output, "second-6")).await;
+    let first_after = timeout(Duration::from_secs(5), read_until_or_end(&mut output, "second-6")).await;
+    eprintln!("second attach: {second_seen:?}");
+    eprintln!("first after second: {first_after:?}");
+
+    // Detaching leaves the pane (and its shell) running.
+    input.close().await.unwrap();
+    drop(output);
+    drop(second_input);
+    drop(second_output);
+    sleep(Duration::from_millis(500)).await;
+    assert!(herdr.pane_get(&pane).await.is_ok(), "detaching closed the pane");
+
+    shutdown.cancel();
+    bridge.await.unwrap().unwrap();
+}
+
+/// Like [`read_until`], but reports instead of panicking (for observing herdr's behaviour).
+async fn read_until_or_end(output: &mut TerminalOutput, needle: &str) -> Result<String, String> {
+    let mut seen = String::new();
+    while !seen.contains(needle) {
+        match output.next().await {
+            Ok(Some(TerminalEvent::Output(data))) => seen += &String::from_utf8_lossy(&data),
+            other => return Err(format!("ended with {other:?} after {seen:?}")),
+        }
+    }
+    Ok(seen)
 }

@@ -35,6 +35,45 @@ pub struct Config {
     /// Notifications sent to the app through UnifiedPush (Web Push).
     #[serde(default)]
     pub push: PushConfig,
+    /// The app's live terminal (`herdr terminal attach` in a pseudo-terminal).
+    #[serde(default)]
+    pub terminal: TerminalConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalConfig {
+    /// Whether the app may attach to a pane's terminal.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Program and arguments that attach to one terminal; `{terminal_id}` is replaced in each.
+    /// Default: [`DEFAULT_TERMINAL_COMMAND`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
+    /// Pass `--takeover` to the default command, taking the terminal from another attached client.
+    #[serde(default)]
+    pub takeover: bool,
+    /// Terminals open at once, over all devices.
+    #[serde(default = "default_terminal_max_open")]
+    pub max_open: usize,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            command: None,
+            takeover: false,
+            max_open: default_terminal_max_open(),
+        }
+    }
+}
+
+/// `herdr terminal attach` for the pane's terminal (`docs/VERIFY.md` §1.7).
+pub const DEFAULT_TERMINAL_COMMAND: [&str; 4] = ["herdr", "terminal", "attach", "{terminal_id}"];
+
+fn default_terminal_max_open() -> usize {
+    4
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +283,7 @@ impl Config {
             uploads: UploadsConfig::default(),
             transcripts: TranscriptsConfig::default(),
             push: PushConfig::default(),
+            terminal: TerminalConfig::default(),
         }
     }
 
@@ -298,6 +338,20 @@ impl Config {
             return Err(invalid(format!(
                 "[push] contact: {contact:?} must start with mailto: or https://"
             )));
+        }
+        if let Some(command) = &config.terminal.command
+            && !command.iter().any(|arg| arg.contains("{terminal_id}"))
+        {
+            return Err(invalid(
+                "[terminal] command: must contain {terminal_id}, e.g. [\"herdr\", \"terminal\", \"attach\", \"{terminal_id}\"]"
+                    .into(),
+            ));
+        }
+        if config.terminal.max_open == 0 {
+            return Err(invalid(
+                "[terminal] max_open: must be at least 1 (use enabled = false to turn terminals off)"
+                    .into(),
+            ));
         }
         Ok(config)
     }
@@ -391,6 +445,21 @@ impl Config {
             self.push.contact.as_deref().map(quote),
             "\"mailto:you@example.org\"",
         );
+        out += "\n[terminal]\n# Lets the app show a pane's live terminal and type into it.\n";
+        out += &format!("enabled = {}\n", self.terminal.enabled);
+        out += "# Attaches to one terminal; {terminal_id} is replaced. Default: herdr terminal attach.\n";
+        out += &line(
+            "command",
+            self.terminal.command.as_ref().map(|c| {
+                toml::Value::Array(c.iter().map(|s| toml::Value::String(s.clone())).collect())
+                    .to_string()
+            }),
+            "[\"herdr\", \"terminal\", \"attach\", \"{terminal_id}\"]",
+        );
+        out += "# Take the terminal from another attached client (default command only).\n";
+        out += &format!("takeover = {}\n", self.terminal.takeover);
+        out += "# Terminals open at once, over all devices.\n";
+        out += &format!("max_open = {}\n", self.terminal.max_open);
         out
     }
 
@@ -460,6 +529,12 @@ mod tests {
         config.push.notify = vec![AgentStatus::Blocked];
         config.push.contact = Some("mailto:me@example.org".into());
         config.push.allow_http = true;
+        config.terminal.command = Some(vec![
+            "herdr".into(),
+            "attach".into(),
+            "{terminal_id}".into(),
+        ]);
+        config.terminal.takeover = true;
         let parsed: Config = toml::from_str(&config.to_toml()).unwrap();
         assert_eq!(parsed, config);
     }
@@ -511,5 +586,25 @@ mod push_tests {
             assert!(err.contains(needle), "{err}");
         }
         assert_eq!(Config::push_state_path(&path), dir.path().join("push.json"));
+    }
+
+    #[test]
+    fn terminal_defaults_and_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let base = "host_id = \"a\"\nhost_label = \"b\"\n";
+        fs::write(&path, base).unwrap();
+        assert_eq!(
+            Config::load(&path).unwrap().terminal,
+            TerminalConfig::default()
+        );
+        for (bad, needle) in [
+            ("command = [\"herdr\", \"attach\"]", "{terminal_id}"),
+            ("max_open = 0", "max_open"),
+        ] {
+            fs::write(&path, format!("{base}[terminal]\n{bad}\n")).unwrap();
+            let err = Config::load(&path).unwrap_err().to_string();
+            assert!(err.contains(needle), "{err}");
+        }
     }
 }

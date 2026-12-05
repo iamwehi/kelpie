@@ -16,6 +16,7 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     sse::{SseEvent, SseParser, TooLarge},
+    terminal::TerminalStream,
     transport::Connector,
 };
 
@@ -46,6 +47,12 @@ pub enum ClientError {
     /// The event stream was malformed.
     #[error("invalid event stream: {0}")]
     Events(String),
+    /// The bridge did not accept the WebSocket upgrade properly.
+    #[error("WebSocket handshake failed: {0}")]
+    Handshake(String),
+    /// The WebSocket failed after it was established.
+    #[error("WebSocket error: {0}")]
+    WebSocket(#[from] tokio_tungstenite::tungstenite::Error),
 }
 
 impl From<TooLarge> for ClientError {
@@ -109,14 +116,70 @@ impl BridgeClient {
         if response.status().is_success() {
             return Ok(response);
         }
-        let status = response.status().as_u16();
-        let body = Limited::new(response.into_body(), MAX_JSON_BODY)
-            .collect()
+        Err(status_error(response).await)
+    }
+
+    /// `GET /v1/panes/{id}/terminal`: attaches to the pane's live terminal at `cols` × `rows`.
+    pub async fn terminal(
+        &self,
+        pane_id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<TerminalStream, ClientError> {
+        use tokio_tungstenite::tungstenite::{
+            handshake::{client::generate_key, derive_accept_key},
+            protocol::{Role, WebSocketConfig},
+        };
+
+        let stream = self
+            .connector
+            .connect()
             .await
-            .ok()
-            .map(|b| b.to_bytes());
-        let problem = body.and_then(|b| serde_json::from_slice(&b).ok());
-        Err(ClientError::Status { status, problem })
+            .map_err(ClientError::Connect)?;
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+        tokio::spawn(async move {
+            if let Err(error) = connection.with_upgrades().await {
+                tracing::debug!(%error, "terminal connection ended");
+            }
+        });
+        let key = generate_key();
+        let request = Request::builder()
+            .method(http::Method::GET)
+            .uri(format!(
+                "/v1/panes/{}/terminal?cols={cols}&rows={rows}",
+                encode_segment(pane_id)
+            ))
+            .header(header::HOST, "kelpie-bridge")
+            .header(DEVICE_HEADER, &self.device_id)
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::SEC_WEBSOCKET_VERSION, "13")
+            .header(header::SEC_WEBSOCKET_KEY, &key)
+            .body(Full::new(Bytes::new()))
+            .expect("valid request");
+        let response = sender.send_request(request).await?;
+        if response.status() != http::StatusCode::SWITCHING_PROTOCOLS {
+            return Err(status_error(response).await);
+        }
+        let accept = response.headers().get(header::SEC_WEBSOCKET_ACCEPT);
+        if accept.and_then(|v| v.to_str().ok()) != Some(derive_accept_key(key.as_bytes()).as_str())
+        {
+            return Err(ClientError::Handshake(
+                "missing or wrong Sec-WebSocket-Accept".into(),
+            ));
+        }
+        let upgraded = hyper::upgrade::on(response).await?;
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(crate::terminal::MAX_INCOMING))
+            .max_frame_size(Some(crate::terminal::MAX_INCOMING));
+        let socket = tokio_tungstenite::WebSocketStream::from_raw_socket(
+            TokioIo::new(upgraded),
+            Role::Client,
+            Some(config),
+        )
+        .await;
+        Ok(TerminalStream::new(socket))
     }
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
@@ -296,6 +359,18 @@ impl BridgeClient {
             pending: VecDeque::new(),
         })
     }
+}
+
+/// The error for an unexpected status, with the problem details if the body has them.
+async fn status_error(response: http::Response<Incoming>) -> ClientError {
+    let status = response.status().as_u16();
+    let body = Limited::new(response.into_body(), MAX_JSON_BODY)
+        .collect()
+        .await
+        .ok()
+        .map(|b| b.to_bytes());
+    let problem = body.and_then(|b| serde_json::from_slice(&b).ok());
+    ClientError::Status { status, problem }
 }
 
 /// Reads a JSON response body (at most [`MAX_JSON_BODY`]).

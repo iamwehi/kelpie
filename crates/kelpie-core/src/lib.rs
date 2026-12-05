@@ -5,6 +5,7 @@ pub mod ffi;
 pub mod hosts;
 pub mod sse;
 pub mod ssh;
+pub mod terminal;
 pub mod transport;
 pub mod upload;
 
