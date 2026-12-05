@@ -1,35 +1,47 @@
-# Gradle files
+# Rust
+/target/
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+
+# Gradle and Kotlin
 .gradle/
 build/
 .kotlin/
 
-# Local configuration file (sdk path, etc)
+# Local configuration (SDK path, etc.)
 local.properties
 
-# Log/OS Files
-*.log
-
-# Android Studio generated files and folders
+# Android build outputs
 captures/
 .externalNativeBuild/
 .cxx/
 *.aab
 *.apk
 output-metadata.json
+*.hprof
 
-# IntelliJ
+# Signing keys
+*.jks
+*.keystore
+
+# IDEs and editors
 *.iml
 .idea/
 misc.xml
 deploymentTargetDropDown.xml
 render.experimental.xml
+.vscode/
 
-# Keystore files
-*.jks
-*.keystore
+# OS and logs
+.DS_Store
+*.log
 
-# Google Services (e.g. APIs or Firebase)
-google-services.json
+# Local tool state
+.claude/
 
-# Android Profiling
-*.hprof
+# Working notes, kept out of the repository
+/docs/
+
+# Downloaded native sources (scripts/fetch-libghostty-vt.sh)
+/third_party/

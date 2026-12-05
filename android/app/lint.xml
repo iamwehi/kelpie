@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- False positive: abiFilters comes from the androidAbis list in build.gradle.kts, which
+         includes x86_64; lint cannot evaluate the variable. -->
+    <issue id="ChromeOsAbiSupport" severity="ignore" />
+</lint>

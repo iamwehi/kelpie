@@ -1,0 +1,52 @@
+[package]
+name = "kelpie-bridge"
+description = "Kelpie bridge daemon: exposes herdr agents to the Kelpie app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+axum.workspace = true
+base64ct.workspace = true
+bytes.workspace = true
+clap.workspace = true
+dirs.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-rustls.workspace = true
+hyper-util = { workspace = true, features = ["client-legacy", "http1"] }
+kelpie-core.workspace = true
+kelpie-herdr.workspace = true
+kelpie-proto.workspace = true
+p256.workspace = true
+qrcode.workspace = true
+rand.workspace = true
+rusqlite.workspace = true
+rustix.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tokio-util.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+kelpie-herdr = { workspace = true, features = ["fake"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process"] }
+
+[lints]
+workspace = true

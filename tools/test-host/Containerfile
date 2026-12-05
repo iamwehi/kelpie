@@ -1,0 +1,38 @@
+# A disposable Linux "machine" running sshd, herdr and kelpie-bridge, for trying Kelpie with
+# several hosts. Build from the repository root:
+#   podman build -f tools/test-host/Containerfile -t kelpie-test-host .
+# See tools/test-host/README.md.
+
+FROM docker.io/library/rust:1.100.1-slim-trixie AS build
+WORKDIR /src
+COPY . .
+# The toolchain file also asks for Android targets, which this build does not need.
+ENV RUSTUP_TOOLCHAIN=1.100.1
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --locked --release -p kelpie-bridge && cp target/release/kelpie-bridge /kelpie-bridge
+
+FROM docker.io/library/ubuntu:26.04
+ARG HERDR_VERSION=0.9.5
+ARG HERDR_SHA256_ARM64=17d7536f2da50859523680ef279dffcac8e4a235f4e46fe8da6c2ec44141897c
+ARG HERDR_SHA256_AMD64=14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssh-server ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    # The package generates host keys; each container makes its own in start.sh instead.
+    && rm -f /etc/ssh/ssh_host_*
+RUN case "$(dpkg --print-architecture)" in \
+        arm64) asset=herdr-linux-aarch64 sum=$HERDR_SHA256_ARM64 ;; \
+        amd64) asset=herdr-linux-x86_64 sum=$HERDR_SHA256_AMD64 ;; \
+        *) echo "unsupported architecture" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL -o /usr/local/bin/herdr "https://github.com/herdrdev/herdr/releases/download/v$HERDR_VERSION/$asset" \
+    && echo "$sum  /usr/local/bin/herdr" | sha256sum -c \
+    && chmod +x /usr/local/bin/herdr
+COPY --from=build /kelpie-bridge /usr/local/bin/kelpie-bridge
+COPY tools/demo-agent/demo-agent.sh /usr/local/bin/kelpie-demo-agent
+# Only in this container: a stand-in `claude` (no real agent here) for starting sessions.
+COPY --chmod=755 tools/test-host/stand-in-agent.sh /usr/local/bin/claude
+COPY tools/test-host/start.sh /start.sh
+RUN useradd -m -s /bin/bash dev && mkdir -p /run/sshd
+CMD ["/start.sh"]

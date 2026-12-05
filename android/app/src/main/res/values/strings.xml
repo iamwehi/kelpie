@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kelpie</string>
+
+    <string name="inbox">Inbox</string>
+    <string name="hosts">Hosts</string>
+    <string name="settings">Settings</string>
+    <string name="more">More options</string>
+    <string name="back">Back</string>
+    <string name="add">Add</string>
+    <string name="add_host">Add host</string>
+    <string name="remove">Remove</string>
+    <string name="cancel">Cancel</string>
+    <string name="done">Done</string>
+    <string name="copy">Copy</string>
+    <string name="share">Share</string>
+    <string name="send">Send</string>
+
+    <string name="status_blocked">Needs you</string>
+    <string name="status_error">Error</string>
+    <string name="status_done">Done</string>
+    <string name="status_working">Working</string>
+    <string name="status_idle">Idle</string>
+    <string name="status_unknown">Unknown</string>
+
+    <string name="inbox_no_hosts">Pair a machine running kelpie-bridge to see its agents here.</string>
+    <string name="inbox_no_hosts_title">No machines yet</string>
+    <string name="inbox_no_agents">No agents running</string>
+    <string name="inbox_all_quiet">All quiet</string>
+    <plurals name="inbox_need_you">
+        <item quantity="one">%1$d agent needs you</item>
+        <item quantity="other">%1$d agents need you</item>
+    </plurals>
+    <plurals name="count_working">
+        <item quantity="one">%1$d working</item>
+        <item quantity="other">%1$d working</item>
+    </plurals>
+    <plurals name="count_done">
+        <item quantity="one">%1$d finished</item>
+        <item quantity="other">%1$d finished</item>
+    </plurals>
+    <plurals name="count_idle">
+        <item quantity="one">%1$d idle</item>
+        <item quantity="other">%1$d idle</item>
+    </plurals>
+    <string name="section_done">Finished</string>
+    <string name="all_hosts">All</string>
+    <string name="agent_location">%1$s · %2$s › %3$s</string>
+
+    <string name="host_disconnected">Not connected</string>
+    <string name="host_connecting">Connecting…</string>
+    <string name="host_connected_pq">Connected · post-quantum</string>
+    <string name="host_connected_classic">Connected · classic key exchange</string>
+    <string name="host_connected_no_herdr">Connected · herdr is not running</string>
+    <string name="host_unauthorized">Waiting for this phone to be authorized</string>
+    <plurals name="via_jumps">
+        <item quantity="one">via %1$d jump host</item>
+        <item quantity="other">via %1$d jump hosts</item>
+    </plurals>
+    <plurals name="hosts_connected">
+        <item quantity="one">%1$d of %2$d connected</item>
+        <item quantity="other">%1$d of %2$d connected</item>
+    </plurals>
+    <string name="hosts_empty_title">No hosts yet</string>
+    <plurals name="agent_count">
+        <item quantity="one">%1$d agent</item>
+        <item quantity="other">%1$d agents</item>
+    </plurals>
+    <string name="remove_host">Remove host</string>
+    <string name="remove_host_title">Remove %1$s?</string>
+    <string name="remove_host_text">The phone forgets this host. To revoke its key too, remove the kelpie-device line from ~/.ssh/authorized_keys on the host.</string>
+
+    <string name="add_host_intro">On the machine, run this and scan the code it prints, or paste the text below it:</string>
+    <string name="allow_camera">Allow camera to scan</string>
+    <string name="pairing_code">Pairing code</string>
+    <string name="pairing_instructions">Authorize this phone on %1$s: paste the key below into the waiting kelpie-bridge pair, or run kelpie-bridge devices authorize \'&lt;key&gt;\'.</string>
+    <string name="pairing_jump_instructions">This host is reached through jump hosts: kelpie-bridge pair prints the line to add to their authorized_keys too.</string>
+    <string name="pairing_connected_title">Paired</string>
+    <string name="pairing_connected">Its agents now appear in the inbox.</string>
+    <string name="key_fingerprint">This phone\'s key: %1$s</string>
+
+    <string name="select_agent">Select an agent, or start a new session with +.</string>
+    <string name="select_host">Select a host to see its connection and this phone\'s key.</string>
+    <string name="full_screen">Full screen</string>
+    <string name="exit_full_screen">Exit full screen</string>
+    <string name="hide_controls">Hide keys and reply</string>
+    <string name="show_controls">Show keys and reply</string>
+
+    <string name="new_session">New session</string>
+    <string name="new_session_no_hosts">No connected host can start sessions. Hosts need kelpie-bridge with sessions enabled (the default).</string>
+    <string name="host">Host</string>
+    <string name="agent">Agent</string>
+    <string name="more_agents">More agents</string>
+    <string name="directory">Directory</string>
+    <string name="open_in">Open in</string>
+    <string name="new_workspace">New workspace</string>
+    <string name="tab_in">Tab in %1$s</string>
+    <string name="first_message">First message (optional)</string>
+    <string name="first_message_hint">What should the agent do?</string>
+    <string name="starting_agent">Starting %1$s…</string>
+    <string name="start">Start</string>
+    <string name="start_agent">Start %1$s</string>
+    <string name="retry">Retry</string>
+
+    <string name="close_session">Close session</string>
+    <string name="close_session_title">Close %1$s?</string>
+    <string name="close_session_text">The agent is stopped and its pane closed in herdr, with its tab or workspace if nothing else is open there. Anything it has not saved is lost.</string>
+
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_theme">Theme</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="settings_terminal">Terminal</string>
+    <string name="settings_text_size">Text size</string>
+    <string name="settings_text_size_value">%1$d sp</string>
+    <string name="settings_text_size_sample">~/proj $ cargo test\nok. 34 passed; 0 failed</string>
+    <string name="settings_sessions">Sessions</string>
+    <string name="settings_confirm_close">Ask before closing</string>
+    <string name="settings_confirm_close_text">Confirm before a session is closed from the agent\'s menu.</string>
+    <string name="settings_notifications">Notifications</string>
+    <string name="push_distributor">Delivered through</string>
+    <string name="push_distributor_current">%1$s (UnifiedPush)</string>
+    <string name="push_distributor_none">Choose the UnifiedPush app that delivers Kelpie\'s notifications.</string>
+    <string name="push_no_distributor">No UnifiedPush app</string>
+    <string name="push_no_distributor_text">Notifications reach this phone through a UnifiedPush app such as ntfy, with no Google services. Install one, then come back here.</string>
+    <string name="push_get_ntfy">Get ntfy</string>
+    <string name="push_blocked">Notifications are off</string>
+    <string name="push_blocked_text">Android does not show Kelpie\'s notifications.</string>
+    <string name="push_turn_on">Turn on</string>
+    <string name="push_on">On</string>
+    <string name="push_waiting">Waiting for the UnifiedPush app</string>
+    <string name="push_needs_distributor">Choose a UnifiedPush app above</string>
+    <string name="push_host_off">Turned off on this host ([push] in its config.toml)</string>
+    <string name="push_not_connected">Shown once connected</string>
+    <string name="push_failed_action">Open %1$s to finish setting it up</string>
+    <string name="push_failed_network">No network; registers once it is back</string>
+    <string name="push_failed_internal">The UnifiedPush app could not register this host</string>
+    <string name="push_test">Test</string>
+    <string name="push_test_sent">Test notification sent</string>
+    <string name="push_test_failed">The test notification failed</string>
+
+    <string name="channel_blocked">Needs you</string>
+    <string name="channel_blocked_text">An agent is waiting for an answer.</string>
+    <string name="channel_error">Errors</string>
+    <string name="channel_error_text">An agent stopped in the middle of its work.</string>
+    <string name="channel_done">Finished</string>
+    <string name="channel_done_text">An agent finished its task.</string>
+    <string name="notify_agent">Agent</string>
+    <string name="notify_blocked">%1$s needs you</string>
+    <string name="notify_error">%1$s stopped with an error</string>
+    <string name="notify_done">%1$s finished</string>
+    <string name="notify_place">%1$s · %2$s</string>
+    <string name="notify_test_title">Kelpie notifications work</string>
+    <string name="notify_test_text">Sent by %1$s.</string>
+
+    <string name="settings_device">This phone</string>
+    <string name="settings_device_key">SSH key</string>
+    <string name="settings_device_key_text">To authorize this phone on a host without pairing, run kelpie-bridge devices authorize \'&lt;key&gt;\' there.</string>
+    <string name="settings_about">About</string>
+    <string name="settings_version">Kelpie %1$s</string>
+    <string name="settings_license">Free software under the GNU AGPL v3.</string>
+    <string name="settings_source">Source code</string>
+
+    <string name="attach">Attach a file</string>
+    <string name="attach_image">Image</string>
+    <string name="attach_file">File</string>
+    <string name="upload_too_large">%1$s is too large: this host takes files up to %2$s.</string>
+
+    <string name="show_terminal">Show terminal</string>
+    <string name="show_chat">Show conversation</string>
+    <string name="chat_truncated">Earlier messages are not shown here.</string>
+    <string name="chat_blocked">Waiting for you</string>
+    <string name="chat_working">Working…</string>
+    <string name="chat_branch_position">%1$d / %2$d</string>
+    <string name="chat_previous_branch">Previous branch</string>
+    <string name="chat_next_branch">Next branch</string>
+    <string name="chat_other_branch">An earlier branch. Replies go to the current one.</string>
+    <string name="chat_current_branch">Current branch</string>
+    <string name="chat_tool_input">Input</string>
+    <string name="chat_tool_result">Result</string>
+    <string name="chat_tool_failed">Failed</string>
+    <string name="chat_tool_running">Running…</string>
+
+    <string name="loading_output">Loading…</string>
+    <string name="terminal_connecting">Connecting to the terminal…</string>
+    <string name="terminal_copy">Copy</string>
+    <string name="terminal_cancel_selection">Cancel</string>
+    <string name="terminal_reconnecting">Reconnecting…</string>
+    <string name="terminal_ended">The terminal ended.</string>
+    <string name="terminal_ended_code">The terminal ended (exit %1$d).</string>
+    <string name="terminal_failed">The terminal disconnected: %1$s</string>
+    <string name="terminal_reconnect">Reconnect</string>
+    <string name="terminal_keyboard">Show keyboard</string>
+    <string name="terminal_scrolled_back">Back to the bottom</string>
+    <string name="reply_hint">Reply</string>
+</resources>

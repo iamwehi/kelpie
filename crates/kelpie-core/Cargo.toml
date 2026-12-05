@@ -1,0 +1,40 @@
+[package]
+name = "kelpie-core"
+description = "Kelpie client library: transports, host manager, terminal (UniFFI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[features]
+# The terminal emulator (libghostty-vt, built with Zig; see build.rs). The Android app turns it on;
+# the bridge and kelpie-cli don't need it.
+vt = []
+
+[dependencies]
+bytes.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+kelpie-proto.workspace = true
+russh.workspace = true
+qrcode.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+uniffi.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true
