@@ -2,6 +2,7 @@ import com.mikepenz.aboutlibraries.plugin.StrictMode
 import org.gradle.api.artifacts.result.ResolvedComponentResult
 import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import org.gradle.process.ExecOperations
+import java.util.Properties
 import javax.inject.Inject
 
 plugins {
@@ -12,6 +13,16 @@ plugins {
 }
 
 val rustWorkspace: File = rootDir.parentFile
+
+/**
+ * Zig 0.17.x, which builds libghostty-vt for kelpie-core's `vt` feature: `$ZIG`, else `zig.path` in
+ * local.properties, else `zig` on PATH. The sources come from scripts/fetch-libghostty-vt.sh.
+ */
+val zigPath: String = System.getenv("ZIG")
+    ?: rootDir.resolve("local.properties").takeIf { it.isFile }?.let { file ->
+        Properties().apply { file.inputStream().use { load(it) } }.getProperty("zig.path")
+    }
+    ?: "zig"
 val androidAbis = listOf("arm64-v8a", "x86_64")
 val minSdkLevel = 29
 
@@ -104,6 +115,7 @@ abstract class CargoNdkTask : DefaultTask() {
     @get:Input abstract val abis: ListProperty<String>
     @get:Input abstract val apiLevel: Property<Int>
     @get:Input abstract val release: Property<Boolean>
+    @get:Input abstract val zig: Property<String>
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
@@ -113,11 +125,13 @@ abstract class CargoNdkTask : DefaultTask() {
         exec.exec {
             workingDir = workspace.get().asFile
             environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.absolutePath)
+            environment("ZIG", zig.get())
             commandLine(
                 buildList {
                     addAll(listOf("cargo", "ndk", "--platform", apiLevel.get().toString(), "-o", out.absolutePath))
                     abis.get().forEach { addAll(listOf("-t", it)) }
-                    addAll(listOf("build", "--locked", "-p", "kelpie-core"))
+                    // `vt`: the terminal emulator (libghostty-vt).
+                    addAll(listOf("build", "--locked", "-p", "kelpie-core", "--features", "vt"))
                     if (release.get()) add("--release")
                 },
             )
@@ -161,6 +175,7 @@ val rustSources = files(
     rustWorkspace.resolve("rust-toolchain.toml"),
     fileTree(rustWorkspace.resolve("crates")) { exclude("**/target/**") },
     fileTree(rustWorkspace.resolve("tools")) { exclude("**/target/**") },
+    rustWorkspace.resolve("third_party/libghostty-vt/libghostty-vt-1.0.2/LIB_VERSION"),
 )
 
 androidComponents {
@@ -174,6 +189,7 @@ androidComponents {
             abis = androidAbis
             apiLevel = minSdkLevel
             release = variant.buildType == "release"
+            zig = zigPath
             outputDir = layout.buildDirectory.dir("rust/${variant.name}/jniLibs")
         }
         val bindgen = tasks.register<UniffiBindgenTask>("uniffiBindgen$name") {

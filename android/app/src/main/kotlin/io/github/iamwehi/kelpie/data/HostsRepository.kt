@@ -10,6 +10,8 @@ import io.github.iamwehi.kelpie.core.KelpieException
 import io.github.iamwehi.kelpie.core.KelpieHosts
 import io.github.iamwehi.kelpie.core.SessionOptionsRecord
 import io.github.iamwehi.kelpie.core.SessionStartedRecord
+import io.github.iamwehi.kelpie.core.TerminalListener
+import io.github.iamwehi.kelpie.core.TerminalSession
 import io.github.iamwehi.kelpie.core.UploadSource
 import io.github.iamwehi.kelpie.core.TranscriptRecord
 import kotlinx.coroutines.CoroutineScope
@@ -92,6 +94,15 @@ class HostsRepository(
      */
     suspend fun transcript(hostId: String, paneId: String, after: String?, branch: String?): TranscriptRecord? =
         core.transcript(hostId, paneId, after, branch)
+
+    /** Attaches to [paneId]'s live terminal at [cols] × [rows]; its screen arrives at [listener]. */
+    suspend fun openTerminal(
+        hostId: String,
+        paneId: String,
+        cols: Int,
+        rows: Int,
+        listener: TerminalListener,
+    ): TerminalSession = core.openTerminal(hostId, paneId, cols.toUShort(), rows.toUShort(), listener)
 
     suspend fun send(hostId: String, paneId: String, text: String?, keys: List<String>) =
         core.sendInput(hostId, paneId, text, keys)

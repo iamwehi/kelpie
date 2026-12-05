@@ -235,9 +235,33 @@ async fn terminal_attaches_to_a_real_herdr_pane() {
     .await
     .expect("the pane's screen does not show what was typed in the attached terminal");
 
-    // Resizing: herdr redraws at the new size, but whether the pane's own pty follows is still
-    // open (a first run showed `stty size` keep the old size; see ROADMAP M5).
+    // The pane takes the attached terminal's size.
     input.resize(90, 20).await.unwrap();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let pane = herdr.pane_get(&pane).await.unwrap();
+            if pane.scroll.is_some_and(|s| s.viewport_rows == 20) {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the pane did not take the new size");
+    input.write(&b"stty size\r"[..]).await.unwrap();
+    timeout(Duration::from_secs(10), async {
+        while !herdr
+            .pane_read(&pane, None)
+            .await
+            .unwrap()
+            .text
+            .contains("20 90")
+        {
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the pane's shell does not see the new size");
 
     // A second client on the same terminal, while the first is attached (no --takeover).
     let second = client.terminal(&pane, 100, 30).await.unwrap();
@@ -246,18 +270,20 @@ async fn terminal_attaches_to_a_real_herdr_pane() {
         .write(&b"echo second-$((2*3))\r"[..])
         .await
         .unwrap();
-    let second_seen = timeout(
-        Duration::from_secs(10),
-        read_until_or_end(&mut second_output, "second-6"),
-    )
-    .await;
-    let first_after = timeout(
-        Duration::from_secs(5),
-        read_until_or_end(&mut output, "second-6"),
-    )
-    .await;
-    eprintln!("second attach: {second_seen:?}");
-    eprintln!("first after second: {first_after:?}");
+    // herdr refuses it (exit 1); the first client keeps working.
+    let refused = timeout(Duration::from_secs(10), async {
+        loop {
+            match second_output.next().await.unwrap() {
+                Some(TerminalEvent::Output(_)) => continue,
+                other => return other,
+            }
+        }
+    })
+    .await
+    .expect("the second attach was neither refused nor ended");
+    assert_eq!(refused, Some(TerminalEvent::Exit { code: Some(1) }));
+    input.write(&b"echo still-$((3*3))\r"[..]).await.unwrap();
+    read_until(&mut output, "still-9").await;
 
     // Detaching leaves the pane (and its shell) running.
     input.close().await.unwrap();
@@ -272,16 +298,4 @@ async fn terminal_attaches_to_a_real_herdr_pane() {
 
     shutdown.cancel();
     bridge.await.unwrap().unwrap();
-}
-
-/// Like [`read_until`], but reports instead of panicking (for observing herdr's behaviour).
-async fn read_until_or_end(output: &mut TerminalOutput, needle: &str) -> Result<String, String> {
-    let mut seen = String::new();
-    while !seen.contains(needle) {
-        match output.next().await {
-            Ok(Some(TerminalEvent::Output(data))) => seen += &String::from_utf8_lossy(&data),
-            other => return Err(format!("ended with {other:?} after {seen:?}")),
-        }
-    }
-    Ok(seen)
 }

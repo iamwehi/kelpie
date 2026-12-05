@@ -42,3 +42,6 @@ render.experimental.xml
 
 # Working notes, kept out of the repository
 /docs/
+
+# Downloaded native sources (scripts/fetch-libghostty-vt.sh)
+/third_party/

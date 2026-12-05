@@ -71,12 +71,20 @@ enum Command {
     Agents,
     /// Print the agent list, then every change as it happens.
     Watch,
+    /// Attach this terminal to a pane's live terminal. Ctrl+] detaches.
+    Attach {
+        /// Pane id, as `agents` lists it.
+        pane: String,
+    },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-    match runtime.block_on(run(cli)) {
+    let result = runtime.block_on(run(cli));
+    // `attach` may leave a blocking read of stdin behind; don't wait for a keypress.
+    runtime.shutdown_timeout(Duration::from_millis(100));
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("kelpie-cli: {e}");
@@ -126,6 +134,106 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Info => println!("{}", serde_json::to_string_pretty(&client.info().await?)?),
         Command::Agents => print_agents(&client.agents().await?.agents),
         Command::Watch => watch(&client).await,
+        Command::Attach { pane } => attach(&client, &pane).await?,
+    }
+    Ok(())
+}
+
+/// Ctrl+]: detach, as in telnet.
+const DETACH: u8 = 0x1d;
+
+/// Puts the local terminal in raw mode until dropped.
+struct RawMode(rustix::termios::Termios);
+
+impl RawMode {
+    fn enable() -> std::io::Result<Self> {
+        let stdin = rustix::stdio::stdin();
+        let saved = rustix::termios::tcgetattr(stdin)?;
+        let mut raw = saved.clone();
+        raw.make_raw();
+        rustix::termios::tcsetattr(stdin, rustix::termios::OptionalActions::Flush, &raw)?;
+        Ok(Self(saved))
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        let _ = rustix::termios::tcsetattr(
+            rustix::stdio::stdin(),
+            rustix::termios::OptionalActions::Flush,
+            &self.0,
+        );
+    }
+}
+
+fn local_size() -> (u16, u16) {
+    match rustix::termios::tcgetwinsize(rustix::stdio::stdout()) {
+        Ok(size) if size.ws_col > 0 && size.ws_row > 0 => (size.ws_col, size.ws_row),
+        _ => (80, 24),
+    }
+}
+
+async fn attach(client: &BridgeClient, pane: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use kelpie_core::terminal::TerminalEvent;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        signal::unix::{SignalKind, signal},
+    };
+
+    let (cols, rows) = local_size();
+    let (mut input, mut output) = client.terminal(pane, cols, rows).await?.split();
+    eprintln!("kelpie-cli: attached to {pane}; Ctrl+] detaches\r");
+    let raw = RawMode::enable()?;
+    let mut resized = signal(SignalKind::window_change())?;
+
+    let typing = async {
+        let mut stdin = tokio::io::stdin();
+        let mut buf = [0u8; 4096];
+        loop {
+            tokio::select! {
+                read = stdin.read(&mut buf) => {
+                    let n = read?;
+                    if n == 0 {
+                        return Ok::<_, Box<dyn std::error::Error>>(());
+                    }
+                    let typed = &buf[..n];
+                    if let Some(at) = typed.iter().position(|&b| b == DETACH) {
+                        if at > 0 {
+                            input.write(typed[..at].to_vec()).await?;
+                        }
+                        return Ok(());
+                    }
+                    input.write(typed.to_vec()).await?;
+                }
+                Some(()) = resized.recv() => {
+                    let (cols, rows) = local_size();
+                    input.resize(cols, rows).await?;
+                }
+            }
+        }
+    };
+    let printing = async {
+        let mut stdout = tokio::io::stdout();
+        while let Some(event) = output.next().await? {
+            match event {
+                TerminalEvent::Output(data) => {
+                    stdout.write_all(&data).await?;
+                    stdout.flush().await?;
+                }
+                TerminalEvent::Exit { code } => return Ok::<_, Box<dyn std::error::Error>>(code),
+            }
+        }
+        Ok(None)
+    };
+    let ended = tokio::select! {
+        typed = typing => typed.map(|()| None),
+        printed = printing => printed.map(Some),
+    };
+    drop(raw);
+    match ended? {
+        None => eprintln!("\nkelpie-cli: detached"),
+        Some(Some(code)) => eprintln!("\nkelpie-cli: the terminal ended (exit {code})"),
+        Some(None) => eprintln!("\nkelpie-cli: the terminal ended"),
     }
     Ok(())
 }

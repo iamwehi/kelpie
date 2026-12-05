@@ -1559,6 +1559,7 @@ dependencies = [
  "dirs",
  "kelpie-core",
  "kelpie-proto",
+ "rustix",
  "serde_json",
  "tokio",
 ]

@@ -183,5 +183,12 @@
     <string name="chat_tool_running">Running…</string>
 
     <string name="loading_output">Loading…</string>
+    <string name="terminal_connecting">Connecting to the terminal…</string>
+    <string name="terminal_ended">The terminal ended.</string>
+    <string name="terminal_ended_code">The terminal ended (exit %1$d).</string>
+    <string name="terminal_failed">The terminal disconnected: %1$s</string>
+    <string name="terminal_reconnect">Reconnect</string>
+    <string name="terminal_keyboard">Show keyboard</string>
+    <string name="terminal_scrolled_back">Back to the bottom</string>
     <string name="reply_hint">Reply</string>
 </resources>

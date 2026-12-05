@@ -75,6 +75,8 @@ pub struct HostState {
     /// The bridge serves agents' conversations as text (capability `transcripts`), as last
     /// reported.
     pub transcripts: bool,
+    /// The bridge serves panes' live terminals (capability `terminal`), as last reported.
+    pub terminal: bool,
     /// Largest file the bridge accepts (`None`: no uploads), as last reported.
     pub max_upload_bytes: Option<u64>,
     /// The bridge's VAPID key to register for push with; `None` when it sends no
@@ -240,6 +242,7 @@ impl HostManager {
                 sessions: false,
                 close: false,
                 transcripts: false,
+                terminal: false,
                 max_upload_bytes: None,
                 push_key: None,
                 push: PushState::Unavailable,
@@ -304,6 +307,17 @@ impl HostManager {
             .get(host_id)
             .map(|h| h.client.clone())
             .ok_or_else(|| HostError::UnknownHost(host_id.to_owned()))
+    }
+
+    /// Attaches to a pane's live terminal at `cols` × `rows` cells.
+    pub async fn terminal(
+        &self,
+        host_id: &str,
+        pane_id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<crate::terminal::TerminalStream, HostError> {
+        Ok(self.client(host_id)?.terminal(pane_id, cols, rows).await?)
     }
 
     /// The visible screen of a pane, or `history_lines` of history.
@@ -628,6 +642,7 @@ async fn host_session(inner: &Inner, host_id: &str) -> Result<(), SessionError> 
         h.state.sessions = info.capabilities.iter().any(|c| c == "sessions");
         h.state.close = info.capabilities.iter().any(|c| c == "close");
         h.state.transcripts = info.capabilities.iter().any(|c| c == "transcripts");
+        h.state.terminal = info.capabilities.iter().any(|c| c == "terminal");
         h.state.max_upload_bytes = info
             .max_upload_bytes
             .filter(|_| info.capabilities.iter().any(|c| c == "uploads"));

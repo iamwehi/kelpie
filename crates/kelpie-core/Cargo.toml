@@ -11,6 +11,11 @@ publish.workspace = true
 [lib]
 crate-type = ["lib", "cdylib"]
 
+[features]
+# The terminal emulator (libghostty-vt, built with Zig; see build.rs). The Android app turns it on;
+# the bridge and kelpie-cli don't need it.
+vt = []
+
 [dependencies]
 bytes.workspace = true
 futures-util.workspace = true

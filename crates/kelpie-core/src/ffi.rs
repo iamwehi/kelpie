@@ -206,6 +206,8 @@ pub struct HostStateRecord {
     pub close: bool,
     /// The host can show conversations as text (for the agents it knows how to read).
     pub transcripts: bool,
+    /// The host can show a pane's live terminal.
+    pub terminal: bool,
     /// Largest file the app may send to this host; `None` when it takes no files.
     pub max_upload_bytes: Option<u64>,
     /// The host's VAPID key, to pass to `UnifiedPush.register`; `None` when it sends no
@@ -484,6 +486,7 @@ impl hosts::Listener for ListenerAdapter {
                     sessions: h.sessions,
                     close: h.close,
                     transcripts: h.transcripts,
+                    terminal: h.terminal,
                     max_upload_bytes: h.max_upload_bytes,
                     push_key: h.push_key,
                     push: h.push.into(),
@@ -505,7 +508,7 @@ impl hosts::Listener for ListenerAdapter {
 /// All paired hosts: connections, inbox and pane actions.
 #[derive(uniffi::Object)]
 pub struct KelpieHosts {
-    manager: Arc<HostManager>,
+    pub(crate) manager: Arc<HostManager>,
     runtime: Option<tokio::runtime::Runtime>,
 }
 
@@ -526,13 +529,13 @@ impl Drop for KelpieHosts {
 }
 
 impl KelpieHosts {
-    fn runtime(&self) -> &tokio::runtime::Runtime {
+    pub(crate) fn runtime(&self) -> &tokio::runtime::Runtime {
         self.runtime.as_ref().expect("runtime lives until drop")
     }
 
     /// Runs `f` on the manager's runtime (network I/O needs tokio) and awaits it from the
     /// caller's executor.
-    async fn on_runtime<T: Send + 'static>(
+    pub(crate) async fn on_runtime<T: Send + 'static>(
         &self,
         f: impl Future<Output = Result<T, KelpieError>> + Send + 'static,
     ) -> Result<T, KelpieError> {
