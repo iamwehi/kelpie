@@ -14,21 +14,22 @@ use axum::{
         IntoResponse, Response,
         sse::{self, KeepAlive, Sse},
     },
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use futures_util::{Stream, StreamExt};
 use kelpie_herdr::launch::StartError;
 use kelpie_herdr::{CallError, Client};
 use kelpie_proto::{
     AgentList, Info, MAX_INPUT_KEYS, MAX_INPUT_TEXT, MAX_OUTPUT_LINES, NewSession, NewUpload,
-    PROBLEM_CONTENT_TYPE, PaneInput, PaneOutput, Problem, SessionOptions, SessionStarted,
-    Transcript, UploadProgress, UploadStarted, Uploaded, keys::is_valid_key,
+    PROBLEM_CONTENT_TYPE, PaneInput, PaneOutput, Problem, PushSubscription, SessionOptions,
+    SessionStarted, Transcript, UploadProgress, UploadStarted, Uploaded, keys::is_valid_key,
 };
 use serde::Deserialize;
 
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    push::{Push, PushError},
     sessions::{self, SessionError, SessionPolicy},
     state::Store,
     transcript::{self, TranscriptError, TranscriptPolicy},
@@ -50,6 +51,8 @@ pub(crate) struct AppState {
     pub(crate) sessions: Arc<SessionPolicy>,
     pub(crate) uploads: Arc<Uploads>,
     pub(crate) transcripts: Arc<TranscriptPolicy>,
+    /// Push notifications; `None` when off.
+    pub(crate) push: Option<Arc<Push>>,
     /// Cancelled at shutdown; ends open event streams so graceful shutdown can complete.
     pub(crate) shutdown: CancellationToken,
 }
@@ -81,6 +84,13 @@ pub(crate) fn router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(CHUNK_BYTES as usize + 1)),
         )
         .route("/v1/uploads/{id}/finish", post(finish_upload))
+        .route(
+            "/v1/push",
+            put(push_subscribe)
+                .delete(push_unsubscribe)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route("/v1/push/test", post(push_test))
         .fallback(not_found)
         .with_state(state)
 }
@@ -162,7 +172,9 @@ impl From<TranscriptError> for ApiError {
             TranscriptError::NoAgent
             | TranscriptError::Unsupported(_)
             | TranscriptError::NotFound => StatusCode::NOT_FOUND,
-            TranscriptError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            TranscriptError::Io(_) | TranscriptError::Database(_) => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
         };
         Self::new(status, e.to_string())
     }
@@ -187,6 +199,21 @@ impl From<UploadError> for ApiError {
     }
 }
 
+impl From<PushError> for ApiError {
+    fn from(e: PushError) -> Self {
+        let status = match &e {
+            PushError::Disabled => StatusCode::FORBIDDEN,
+            PushError::NoDevice => StatusCode::BAD_REQUEST,
+            PushError::NotRegistered => StatusCode::NOT_FOUND,
+            PushError::BadEndpoint(_) | PushError::Keys(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            PushError::TooMany => StatusCode::CONFLICT,
+            PushError::Delivery(_) => StatusCode::BAD_GATEWAY,
+            PushError::State { .. } | PushError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self::new(status, e.to_string())
+    }
+}
+
 async fn not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "no such endpoint")
 }
@@ -205,6 +232,9 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
     if uploads {
         capabilities.push("uploads".into());
     }
+    if state.push.is_some() {
+        capabilities.push("push".into());
+    }
     Json(Info {
         api_version: kelpie_proto::API_VERSION,
         bridge_version: env!("CARGO_PKG_VERSION").into(),
@@ -213,6 +243,7 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
         herdr: state.store.herdr(),
         capabilities,
         max_upload_bytes: uploads.then(|| state.uploads.policy().max_bytes()),
+        push_key: state.push.as_ref().map(|p| p.public_key().to_owned()),
     })
 }
 
@@ -280,6 +311,8 @@ async fn output(
 struct TranscriptQuery {
     /// Cursor of an earlier answer; without it, the recent conversation.
     after: Option<String>,
+    /// A branch other than the agent's current one (a `TranscriptBranch` leaf).
+    branch: Option<String>,
 }
 
 /// `GET /v1/panes/{id}/transcript`: see [`transcript::read`].
@@ -294,6 +327,7 @@ async fn pane_transcript(
         &state.transcripts,
         &pane_id,
         query.after.as_deref(),
+        query.branch.as_deref(),
     )
     .await?;
     Ok(Json(transcript))
@@ -423,5 +457,48 @@ async fn cancel_upload(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     state.uploads.cancel(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn push_of(state: &AppState) -> Result<&Push, ApiError> {
+    state
+        .push
+        .as_deref()
+        .ok_or_else(|| PushError::Disabled.into())
+}
+
+fn device_of(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(kelpie_proto::DEVICE_HEADER)
+        .and_then(|v| v.to_str().ok())
+}
+
+/// `PUT /v1/push`: where to send this device's notifications.
+async fn push_subscribe(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<PushSubscription>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let push = push_of(&state)?;
+    let Json(subscription) = body.map_err(|e| ApiError::new(e.status(), e.body_text()))?;
+    push.subscribe(device_of(&headers), subscription).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/push`: stop notifying this device.
+async fn push_unsubscribe(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    push_of(&state)?.unsubscribe(device_of(&headers)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /v1/push/test`: send this device a test notification now.
+async fn push_test(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    push_of(&state)?.test(device_of(&headers)).await?;
     Ok(StatusCode::NO_CONTENT)
 }

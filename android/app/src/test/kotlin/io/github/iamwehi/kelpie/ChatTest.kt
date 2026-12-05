@@ -45,6 +45,36 @@ class ChatTest {
     }
 
     @Test
+    fun itemsSentAgainReplaceTheOnesHeld() {
+        val first = mergeTranscript(
+            emptyList(),
+            listOf(
+                TranscriptItemRecord.Assistant("m:1", "Look"),
+                TranscriptItemRecord.ToolCall("m:2", "c1", "shell", "ls", null),
+                TranscriptItemRecord.ToolResult("m:2:result", "c1", "a", false),
+            ),
+            reset = true,
+        )
+        val next = mergeTranscript(
+            first,
+            listOf(
+                TranscriptItemRecord.Assistant("m:1", "Looking."),
+                TranscriptItemRecord.ToolCall("m:2", "c1", "shell", "ls -la", null),
+                TranscriptItemRecord.User("u:2", "thanks"),
+            ),
+            reset = false,
+        )
+        assertEquals(
+            listOf(
+                ChatItem.Assistant("m:1", "Looking."),
+                ChatItem.Tool("m:2", "c1", "shell", "ls -la", null, result = "a"),
+                ChatItem.User("u:2", "thanks"),
+            ),
+            next,
+        )
+    }
+
+    @Test
     fun markdownBlocks() {
         val blocks = parseMarkdown(
             """

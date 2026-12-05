@@ -3,11 +3,16 @@
 
 use std::sync::Arc;
 
-use kelpie_proto::{AgentStatus, NewSession, PaneInput, Problem, TranscriptItem, pairing::Pairing};
+use kelpie_proto::{
+    Agent, AgentStatus, NewSession, PaneInput, Problem, PushNotice, PushSubscription,
+    TranscriptItem, pairing::Pairing,
+};
 
 use crate::{
     ClientError,
-    hosts::{self, HostAgent, HostConfig, HostManager, HostState, HostStatus, Transport},
+    hosts::{
+        self, HostAgent, HostConfig, HostManager, HostState, HostStatus, PushState, Transport,
+    },
     ssh::{ClientKey, Hop, SshTarget},
     upload::{ChunkSource, UploadError},
 };
@@ -203,6 +208,102 @@ pub struct HostStateRecord {
     pub transcripts: bool,
     /// Largest file the app may send to this host; `None` when it takes no files.
     pub max_upload_bytes: Option<u64>,
+    /// The host's VAPID key, to pass to `UnifiedPush.register`; `None` when it sends no
+    /// notifications (or has not been reached yet).
+    pub push_key: Option<String>,
+    /// Whether this phone's notifications reach the host.
+    pub push: PushStatus,
+}
+
+/// This phone's push registration with a host.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PushStatus {
+    /// The host sends no notifications, or has not been reached yet.
+    Unavailable,
+    /// The host could notify, but has no endpoint from this phone yet.
+    Unregistered,
+    /// The host has this phone's endpoint.
+    Registered,
+    /// Giving the host the endpoint failed.
+    Failed { message: String },
+}
+
+impl From<PushState> for PushStatus {
+    fn from(s: PushState) -> Self {
+        match s {
+            PushState::Unavailable => Self::Unavailable,
+            PushState::Unregistered => Self::Unregistered,
+            PushState::Registered => Self::Registered,
+            PushState::Failed(message) => Self::Failed { message },
+        }
+    }
+}
+
+/// Where a host sends this phone's notifications: what the UnifiedPush distributor handed out.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PushSubscriptionRecord {
+    /// Endpoint URL.
+    pub endpoint: String,
+    /// The phone's P-256 public key, uncompressed, base64url.
+    pub p256dh: String,
+    /// The phone's auth secret, base64url.
+    pub auth: String,
+}
+
+/// A notification from a host, decrypted.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PushNoticeRecord {
+    /// An agent needs attention (`agent.status`: blocked, error or done).
+    Agent {
+        agent: AgentRecord,
+        /// The last lines of its screen, for blocked agents.
+        excerpt: Option<String>,
+    },
+    /// The agent needs no attention any more: dismiss its notification.
+    Clear { host_id: String, pane_id: String },
+    /// A test notification.
+    Test { host_id: String, host_label: String },
+}
+
+/// Reads a decrypted push message; `None` for anything this version does not understand.
+#[uniffi::export]
+pub fn decode_push_notice(content: Vec<u8>) -> Option<PushNoticeRecord> {
+    match serde_json::from_slice::<PushNotice>(&content).ok()? {
+        PushNotice::Agent {
+            host_id,
+            host_label,
+            agent,
+            excerpt,
+        } => Some(PushNoticeRecord::Agent {
+            agent: agent_record(host_id, host_label, *agent),
+            excerpt,
+        }),
+        PushNotice::Clear { host_id, pane_id } => {
+            Some(PushNoticeRecord::Clear { host_id, pane_id })
+        }
+        PushNotice::Test {
+            host_id,
+            host_label,
+        } => Some(PushNoticeRecord::Test {
+            host_id,
+            host_label,
+        }),
+        PushNotice::Unknown => None,
+    }
+}
+
+fn agent_record(host_id: String, host_label: String, agent: Agent) -> AgentRecord {
+    AgentRecord {
+        host_id,
+        host_label,
+        pane_id: agent.pane_id,
+        agent: agent.agent,
+        status: agent.status.into(),
+        status_since_ms: agent.status_since_ms,
+        workspace: agent.workspace_name,
+        tab: agent.tab_name,
+        pane_name: agent.pane_name,
+    }
 }
 
 /// One entry of an agent's conversation.
@@ -242,6 +343,21 @@ pub struct TranscriptRecord {
     pub reset: bool,
     /// Older items were left out.
     pub truncated: bool,
+    /// Forks in the conversation: added to what the app holds, or replacing it on `reset`.
+    pub branches: Vec<TranscriptBranchRecord>,
+    /// The branch shown is the one the agent is on.
+    pub live: bool,
+}
+
+/// A point where the conversation continued in several ways.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TranscriptBranchRecord {
+    /// The first shown item after the fork.
+    pub item_id: String,
+    /// Which of `leaves` is shown.
+    pub index: u32,
+    /// One per branch, oldest first: pass it as `branch` to read that branch.
+    pub leaves: Vec<String>,
 }
 
 /// What a host offers for a new session.
@@ -369,6 +485,8 @@ impl hosts::Listener for ListenerAdapter {
                     close: h.close,
                     transcripts: h.transcripts,
                     max_upload_bytes: h.max_upload_bytes,
+                    push_key: h.push_key,
+                    push: h.push.into(),
                 })
                 .collect(),
         );
@@ -378,17 +496,7 @@ impl hosts::Listener for ListenerAdapter {
         self.0.on_agents(
             agents
                 .into_iter()
-                .map(|a| AgentRecord {
-                    host_id: a.host_id,
-                    host_label: a.host_label,
-                    pane_id: a.agent.pane_id,
-                    agent: a.agent.agent,
-                    status: a.agent.status.into(),
-                    status_since_ms: a.agent.status_since_ms,
-                    workspace: a.agent.workspace_name,
-                    tab: a.agent.tab_name,
-                    pane_name: a.agent.pane_name,
-                })
+                .map(|a| agent_record(a.host_id, a.host_label, a.agent))
                 .collect(),
         );
     }
@@ -525,18 +633,20 @@ impl KelpieHosts {
         .await
     }
 
-    /// The conversation of the agent in a pane after the cursor `after` (or its recent part), or
+    /// The conversation of the agent in a pane after the cursor `after` (or its recent part), of
+    /// the branch continuing from `branch` when given, or
     /// `None` when the host has no transcript for it and only the terminal can be shown.
     pub async fn transcript(
         &self,
         host_id: String,
         pane_id: String,
         after: Option<String>,
+        branch: Option<String>,
     ) -> Result<Option<TranscriptRecord>, KelpieError> {
         let manager = self.manager.clone();
         self.on_runtime(async move {
             let transcript = match manager
-                .transcript(&host_id, &pane_id, after.as_deref())
+                .transcript(&host_id, &pane_id, after.as_deref(), branch.as_deref())
                 .await
             {
                 Ok(transcript) => transcript,
@@ -587,6 +697,16 @@ impl KelpieHosts {
                 cursor: transcript.cursor,
                 reset: transcript.reset,
                 truncated: transcript.truncated,
+                branches: transcript
+                    .branches
+                    .into_iter()
+                    .map(|b| TranscriptBranchRecord {
+                        item_id: b.item_id,
+                        index: b.index,
+                        leaves: b.leaves,
+                    })
+                    .collect(),
+                live: transcript.live,
             }))
         })
         .await
@@ -675,6 +795,29 @@ impl KelpieHosts {
         .await
     }
 
+    /// Sends `host_id`'s notifications to `subscription` from now on (`None`: stop). Remembered
+    /// for the host's future connections and sent at once if it is connected; the outcome shows
+    /// in the host's `push` status.
+    pub fn set_push(
+        &self,
+        host_id: String,
+        subscription: Option<PushSubscriptionRecord>,
+    ) -> Result<(), KelpieError> {
+        let subscription = subscription.map(|s| PushSubscription {
+            endpoint: s.endpoint,
+            p256dh: s.p256dh,
+            auth: s.auth,
+        });
+        Ok(self.manager.set_push(&host_id, subscription)?)
+    }
+
+    /// Asks `host_id` to send this phone a test notification now.
+    pub async fn test_push(&self, host_id: String) -> Result<(), KelpieError> {
+        let manager = self.manager.clone();
+        self.on_runtime(async move { Ok(manager.test_push(&host_id).await?) })
+            .await
+    }
+
     /// Types `text` (if any), then presses `keys` in a pane.
     pub async fn send_input(
         &self,
@@ -738,6 +881,23 @@ mod tests {
         assert_eq!(qr.modules.len(), (qr.size * qr.size) as usize);
         assert!(is_valid_key("ctrl+c".into()));
         assert!(!is_valid_key("pagedown".into()));
+    }
+
+    #[test]
+    fn push_notices_decode_for_the_app() {
+        let notice = PushNotice::Clear {
+            host_id: "h".into(),
+            pane_id: "w1:p1".into(),
+        };
+        assert_eq!(
+            decode_push_notice(serde_json::to_vec(&notice).unwrap()),
+            Some(PushNoticeRecord::Clear {
+                host_id: "h".into(),
+                pane_id: "w1:p1".into()
+            })
+        );
+        assert_eq!(decode_push_notice(br#"{"type":"later"}"#.to_vec()), None);
+        assert_eq!(decode_push_notice(b"not json".to_vec()), None);
     }
 
     #[test]

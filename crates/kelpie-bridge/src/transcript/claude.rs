@@ -7,7 +7,8 @@
 //! and anything unexpected is skipped.
 
 use std::{
-    fs,
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -19,22 +20,16 @@ use kelpie_proto::{MAX_TRANSCRIPT_TEXT, MAX_TRANSCRIPT_TOOL_TEXT, TranscriptItem
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Located, TranscriptError, clip};
+use super::{
+    Located, Page, TranscriptError, clip, content_text, file_inside, is_session_id, tool_call,
+};
 
-const MAX_SUMMARY: usize = 200;
-/// Input fields that say what a tool call does, most telling first.
-const SUMMARY_FIELDS: &[&str] = &[
-    "command",
-    "file_path",
-    "notebook_path",
-    "path",
-    "pattern",
-    "query",
-    "url",
-    "description",
-    "skill",
-    "prompt",
-];
+/// How far back the first read of a long transcript goes. Most of a transcript is bookkeeping,
+/// so this is far more bytes than the items it yields.
+const MAX_INITIAL_BYTES: u64 = 16 * 1024 * 1024;
+/// Most bytes parsed per request; the rest comes with the next one.
+const MAX_READ_BYTES: u64 = 32 * 1024 * 1024;
+
 /// User entries starting like this were written by Claude Code, not by the user.
 const MACHINE_PREFIXES: &[&str] = &[
     "<local-command-",
@@ -77,7 +72,9 @@ pub(super) async fn locate(
     tokio::task::spawn_blocking(move || {
         if let Some(session) = session {
             return match session.kind {
-                AgentSessionRefKind::Path => by_path(&dir, Path::new(&session.value)),
+                AgentSessionRefKind::Path => {
+                    file_inside(&dir.join("projects"), Path::new(&session.value))
+                }
                 AgentSessionRefKind::Id => by_id(&dir, &session.value, &directories),
             }
             .ok_or(TranscriptError::NotFound);
@@ -93,21 +90,6 @@ pub(super) async fn locate(
     })
     .await
     .map_err(std::io::Error::other)?
-}
-
-/// A transcript named by its path, accepted only inside `<dir>/projects`.
-fn by_path(dir: &Path, path: &Path) -> Option<Located> {
-    let projects = fs::canonicalize(dir.join("projects")).ok()?;
-    let path = fs::canonicalize(path).ok()?;
-    let session = path.file_stem()?.to_str()?;
-    (path.starts_with(&projects)
-        && path.extension().is_some_and(|e| e == "jsonl")
-        && is_session_id(session)
-        && path.is_file())
-    .then(|| Located {
-        session: session.to_owned(),
-        path: path.clone(),
-    })
 }
 
 /// A transcript named by its session id: in the project directory of one of `directories` (the
@@ -149,11 +131,6 @@ fn session_of_process(dir: &Path, pid: u32) -> Option<(String, String)> {
     Some((file.session_id, file.cwd))
 }
 
-/// Session ids are UUIDs; anything that could leave the directory is refused.
-fn is_session_id(id: &str) -> bool {
-    (1..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-}
-
 /// Claude Code's directory name for the project at `cwd`: every character that is not an ASCII
 /// letter or digit becomes `-`.
 fn project_dir(cwd: &str) -> String {
@@ -192,8 +169,59 @@ enum Content {
     Blocks(Vec<Value>),
 }
 
+/// Reads what follows `position` (a byte offset) in the transcript, or its recent part.
+pub(super) fn read(
+    located: &Located,
+    position: Option<&str>,
+    _branch: Option<&str>,
+) -> Result<Page, TranscriptError> {
+    Ok(read_file(
+        &located.path,
+        position.and_then(|p| p.parse().ok()),
+    )?)
+}
+
+/// Parses the complete lines of `path` from offset `from` (or, without a usable offset, its last
+/// [`MAX_INITIAL_BYTES`]).
+fn read_file(path: &Path, from: Option<u64>) -> io::Result<Page> {
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    // An offset past the end means the file was replaced: start over.
+    let from = from.filter(|offset| *offset <= len);
+    let reset = from.is_none();
+    let mut start = from.unwrap_or_else(|| len.saturating_sub(MAX_INITIAL_BYTES));
+    let truncated = reset && start > 0;
+    file.seek(SeekFrom::Start(start))?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    if truncated {
+        // Most likely the middle of a line: drop the rest of it.
+        start += reader.read_until(b'\n', &mut line)? as u64;
+    }
+    let mut items = Vec::new();
+    let mut end = start;
+    while end - start < MAX_READ_BYTES {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line)? as u64;
+        // A line without its newline is still being written.
+        if line.last() != Some(&b'\n') {
+            break;
+        }
+        parse_line(&line, end, &mut items);
+        end += read;
+    }
+    Ok(Page {
+        items,
+        position: end.to_string(),
+        reset,
+        truncated,
+        branches: Vec::new(),
+        live: true,
+    })
+}
+
 /// Appends the items of one transcript line (which starts at `offset`) to `out`.
-pub(super) fn parse_line(line: &[u8], offset: u64, out: &mut Vec<TranscriptItem>) {
+fn parse_line(line: &[u8], offset: u64, out: &mut Vec<TranscriptItem>) {
     // Most lines are bookkeeping, some of them large: look at the type before anything else.
     let Ok(head) = serde_json::from_slice::<Head<'_>>(line) else {
         return;
@@ -232,23 +260,17 @@ pub(super) fn parse_line(line: &[u8], offset: u64, out: &mut Vec<TranscriptItem>
                         text: clip(t, MAX_TRANSCRIPT_TEXT),
                     }
                 }),
-                (Some("tool_use"), false) => {
-                    let input = block.get("input").filter(|input| !input.is_null());
-                    Some(TranscriptItem::ToolCall {
-                        id,
-                        tool_id: text("id").unwrap_or_default().to_owned(),
-                        name: text("name").unwrap_or("tool").to_owned(),
-                        summary: input.map(summary).unwrap_or_default(),
-                        input: input
-                            .and_then(|input| serde_json::to_string_pretty(input).ok())
-                            .map(|json| clip(&json, MAX_TRANSCRIPT_TOOL_TEXT)),
-                    })
-                }
+                (Some("tool_use"), false) => Some(tool_call(
+                    id,
+                    text("id").unwrap_or_default(),
+                    text("name").unwrap_or("tool"),
+                    block.get("input"),
+                )),
                 (Some("tool_result"), true) => Some(TranscriptItem::ToolResult {
                     id,
                     tool_id: text("tool_use_id").unwrap_or_default().to_owned(),
                     text: clip(
-                        result_text(block.get("content")).trim(),
+                        content_text(block.get("content")).trim(),
                         MAX_TRANSCRIPT_TOOL_TEXT,
                     ),
                     is_error: block.get("is_error").and_then(Value::as_bool) == Some(true),
@@ -280,34 +302,6 @@ fn user_text(raw: &str) -> Option<String> {
 fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
     let rest = &text[text.find(open)? + open.len()..];
     Some(&rest[..rest.find(close)?])
-}
-
-/// One line for a tool call: the first line of its most telling input field.
-fn summary(input: &Value) -> String {
-    SUMMARY_FIELDS
-        .iter()
-        .find_map(|field| input.get(field).and_then(Value::as_str))
-        .and_then(|value| value.lines().find(|line| !line.trim().is_empty()))
-        .map(|line| clip(line.trim(), MAX_SUMMARY))
-        .unwrap_or_default()
-}
-
-/// A tool result's content: a string, or blocks of which the text ones are kept.
-fn result_text(content: Option<&Value>) -> String {
-    match content {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Array(blocks)) => blocks
-            .iter()
-            .map(|block| match block.get("type").and_then(Value::as_str) {
-                Some("text") => block.get("text").and_then(Value::as_str).unwrap_or(""),
-                Some("image") => "[image]",
-                _ => "",
-            })
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
 }
 
 #[cfg(test)]
@@ -470,6 +464,63 @@ mod tests {
     }
 
     #[test]
+    fn reads_complete_lines_and_resumes_at_the_position() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let mut file = File::create(&path).unwrap();
+        let line = |text: &str| format!("{}\n", user(json!(text)));
+        let texts = |page: &Page| -> Vec<String> {
+            page.items
+                .iter()
+                .map(|item| match item {
+                    TranscriptItem::User { text, .. } => text.clone(),
+                    other => panic!("unexpected {other:?}"),
+                })
+                .collect()
+        };
+        write!(file, "{}{}", line("one"), line("two")).unwrap();
+        let end = file.metadata().unwrap().len();
+        write!(file, "{{\"type\":\"user\",\"mess").unwrap();
+
+        let first = read_file(&path, None).unwrap();
+        assert_eq!(texts(&first), ["one", "two"]);
+        assert_eq!(first.position, end.to_string());
+        assert!(first.reset && !first.truncated && first.live);
+
+        let idle = read_file(&path, Some(end)).unwrap();
+        assert!(idle.items.is_empty() && !idle.reset);
+        assert_eq!(idle.position, first.position);
+
+        file.set_len(end).unwrap();
+        file.seek(SeekFrom::Start(end)).unwrap();
+        write!(file, "{}", line("three")).unwrap();
+        assert_eq!(texts(&read_file(&path, Some(end)).unwrap()), ["three"]);
+
+        // A position past the end (the file was replaced) starts over.
+        let replaced = read_file(&path, Some(1 << 40)).unwrap();
+        assert!(replaced.reset);
+        assert_eq!(texts(&replaced), ["one", "two", "three"]);
+    }
+
+    #[test]
+    fn a_long_transcript_starts_with_its_recent_part() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let mut file = File::create(&path).unwrap();
+        let filler = "x".repeat(1024 * 1024);
+        for _ in 0..17 {
+            writeln!(file, "{filler}").unwrap();
+        }
+        writeln!(file, "{}", user(json!("recent"))).unwrap();
+        let page = read_file(&path, None).unwrap();
+        assert!(page.reset && page.truncated);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.position, file.metadata().unwrap().len().to_string());
+    }
+
+    #[test]
     fn transcripts_are_found_by_id_and_by_path_inside_the_projects_directory_only() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join(".claude");
@@ -493,10 +544,21 @@ mod tests {
         assert!(by_id(&dir, "../../secret", &[]).is_none());
         assert!(by_id(&dir, "", &[]).is_none());
 
-        assert_eq!(by_path(&dir, &transcript).unwrap().session, id);
-        assert!(by_path(&dir, &outside).is_none());
-        assert!(by_path(&dir, &project.join("../../../secret.jsonl")).is_none());
-        assert!(by_path(&dir, &project.join("missing.jsonl")).is_none());
+        assert_eq!(
+            file_inside(&dir.join("projects"), &transcript)
+                .unwrap()
+                .session,
+            id
+        );
+        assert!(file_inside(&dir.join("projects"), &outside).is_none());
+        assert!(
+            file_inside(
+                &dir.join("projects"),
+                &project.join("../../../secret.jsonl")
+            )
+            .is_none()
+        );
+        assert!(file_inside(&dir.join("projects"), &project.join("missing.jsonl")).is_none());
 
         fs::write(
             dir.join("sessions").join("4242.json"),

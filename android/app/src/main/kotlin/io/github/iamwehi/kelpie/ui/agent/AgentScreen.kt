@@ -153,6 +153,7 @@ fun AgentScreen(
                     status = state.agent?.status,
                     screen = state.output,
                     onKey = { vm.send(null, listOf(it)) },
+                    onBranch = vm::showBranch,
                     onShowTerminal = { preferTerminal = true },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )

@@ -109,6 +109,11 @@ class AgentViewModel(
         }
     }
 
+    /** Shows another branch of the conversation, or (null) the one the agent is on. */
+    fun showBranch(leaf: String?) {
+        viewModelScope.launch { if (leaf == null) chat.showLive() else chat.showBranch(leaf) }
+    }
+
     private suspend fun reload() {
         // The pane is going away; reading it would only fail.
         if (closing.value) return

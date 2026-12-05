@@ -31,6 +31,10 @@ pub struct Info {
     /// Largest file the host accepts through `/v1/uploads`, in bytes; absent when uploads are off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_upload_bytes: Option<u64>,
+    /// The bridge's VAPID public key (uncompressed P-256 point, base64url without padding), to
+    /// register for push with; absent when push is off. See [`PushSubscription`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_key: Option<String>,
 }
 
 /// State of the bridge's connection to herdr.
@@ -296,7 +300,7 @@ pub struct Uploaded {
     pub size: u64,
 }
 
-/// `GET /v1/panes/{id}/transcript?after=<cursor>`: the agent's conversation as structured items,
+/// `GET /v1/panes/{id}/transcript?after=<cursor>&branch=<leaf>`: the agent's conversation as structured items,
 /// read from the transcript the agent itself keeps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transcript {
@@ -305,7 +309,9 @@ pub struct Transcript {
     pub agent: String,
     /// Identifies the conversation; changes when the agent starts another one.
     pub session: String,
-    /// Items after the `after` cursor, oldest first; all (recent) items when `reset`.
+    /// What is new or changed since the `after` cursor, oldest first; all (recent) items when
+    /// `reset`. An item whose id the client already holds replaces that one (agents that store
+    /// conversations in a database update entries in place); the others are appended.
     pub items: Vec<TranscriptItem>,
     /// Pass as `after` to get only what follows.
     pub cursor: String,
@@ -314,6 +320,30 @@ pub struct Transcript {
     pub reset: bool,
     /// Older items were left out (only when `reset`).
     pub truncated: bool,
+    /// Where the conversation forks, for agents that keep abandoned branches. Added to what the
+    /// client holds, or replacing it when `reset`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<TranscriptBranch>,
+    /// The branch shown is the one the agent is on. False only after asking for another one
+    /// with `branch`.
+    #[serde(default = "default_true")]
+    pub live: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// A fork in a [`Transcript`]: the conversation continued in several ways from one point.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptBranch {
+    /// The first shown item after the fork.
+    pub item_id: String,
+    /// Which of `leaves` is shown.
+    pub index: u32,
+    /// One entry per way the conversation continued, oldest first: pass it as `branch` to
+    /// `GET /v1/panes/{id}/transcript` to see that branch.
+    pub leaves: Vec<String>,
 }
 
 /// One entry of a [`Transcript`]. Clients skip [`TranscriptItem::Unknown`].
@@ -356,6 +386,48 @@ pub const MAX_TRANSCRIPT_ITEMS: usize = 300;
 pub const MAX_TRANSCRIPT_TOOL_TEXT: usize = 4 * 1024;
 /// Largest user or assistant text in a [`TranscriptItem`], in bytes.
 pub const MAX_TRANSCRIPT_TEXT: usize = 64 * 1024;
+
+/// Body of `PUT /v1/push`: where the bridge sends this device's notifications, as Web Push
+/// (RFC 8030/8291) with VAPID ([`Info::push_key`]). One per device (`X-Kelpie-Device`); putting
+/// another replaces it, and several devices each have their own. `DELETE /v1/push` removes it,
+/// `POST /v1/push/test` sends a [`PushNotice::Test`] to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushSubscription {
+    /// Endpoint URL from the push distributor (e.g. a ntfy topic URL); `https`, or `http` when
+    /// the bridge allows it.
+    pub endpoint: String,
+    /// The device's P-256 public key, uncompressed, base64url.
+    pub p256dh: String,
+    /// The device's 16-byte auth secret, base64url.
+    pub auth: String,
+}
+
+/// Longest [`PushSubscription::endpoint`] a bridge accepts, in bytes.
+pub const MAX_PUSH_ENDPOINT: usize = 2048;
+
+/// The (decrypted) body of a push message from a bridge, JSON. Clients ignore
+/// [`PushNotice::Unknown`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PushNotice {
+    /// An agent needs attention: blocked, error or done (`agent.status`).
+    Agent {
+        host_id: String,
+        host_label: String,
+        agent: Agent,
+        /// The last lines of the agent's screen, for blocked agents.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        excerpt: Option<String>,
+    },
+    /// The agent no longer needs attention (answered, looked at elsewhere, closed): dismiss what
+    /// was shown for it.
+    Clear { host_id: String, pane_id: String },
+    /// Sent by `POST /v1/push/test`.
+    Test { host_id: String, host_label: String },
+    /// A notice this client does not know.
+    #[serde(other)]
+    Unknown,
+}
 
 /// Largest `text` accepted by `POST /v1/panes/{id}/input`, in bytes.
 pub const MAX_INPUT_TEXT: usize = 16 * 1024;
@@ -464,6 +536,31 @@ mod tests {
                 text: "ok".into(),
                 is_error: false,
             }
+        );
+    }
+
+    #[test]
+    fn push_notices_are_tagged_and_unknown_kinds_are_tolerated() {
+        let clear = PushNotice::Clear {
+            host_id: "h".into(),
+            pane_id: "w1:p1".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&clear).unwrap(),
+            serde_json::json!({"type": "clear", "host_id": "h", "pane_id": "w1:p1"})
+        );
+        let notice = PushNotice::Agent {
+            host_id: "h".into(),
+            host_label: "box".into(),
+            agent: agent(),
+            excerpt: None,
+        };
+        let json = serde_json::to_string(&notice).unwrap();
+        assert!(!json.contains("excerpt"), "{json}");
+        assert_eq!(serde_json::from_str::<PushNotice>(&json).unwrap(), notice);
+        assert_eq!(
+            serde_json::from_str::<PushNotice>(r#"{"type":"fireworks","colour":"red"}"#).unwrap(),
+            PushNotice::Unknown
         );
     }
 

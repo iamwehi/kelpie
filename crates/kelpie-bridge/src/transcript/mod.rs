@@ -1,72 +1,124 @@
 //! Agents' conversations as structured items (`GET /v1/panes/{id}/transcript`).
 //!
-//! The bridge does not parse the terminal. It reads the transcript file the agent itself keeps,
-//! through an adapter per agent kind (only [`claude`] so far), and turns it into
-//! [`kelpie_proto::TranscriptItem`]s. Which file belongs to a pane comes from herdr
-//! (`agent_session`, reported by herdr's agent integration) or from the agent's own bookkeeping.
-//! When there is no adapter or no file, the request fails with 404 and the app shows the
-//! terminal instead.
+//! The bridge does not parse the terminal. It reads the record the agent itself keeps of its
+//! conversation, through an adapter per agent kind, and turns it into
+//! [`kelpie_proto::TranscriptItem`]s:
 //!
-//! Transcript formats are internal to the agents and change: adapters skip whatever they do not
+//! | agent | record | adapter |
+//! |---|---|---|
+//! | `claude` | JSONL file, appended | [`claude`] |
+//! | `pi` | JSONL file holding a tree of entries (branches) | [`pi`] |
+//! | `opencode` | SQLite, rows updated in place | [`opencode`] |
+//! | `hermes` | SQLite | [`hermes`] |
+//!
+//! Which conversation belongs to a pane comes from herdr (`agent_session`, reported by herdr's
+//! agent integrations) or, for Claude Code, from its own bookkeeping. When there is no adapter or
+//! no record, the request fails with 404 and the app shows the terminal instead.
+//!
+//! These formats are internal to the agents and change: adapters skip whatever they do not
 //! understand rather than fail.
 
 use std::{
-    fs::File,
-    io::{self, BufRead, BufReader, Seek, SeekFrom},
+    fs, io,
     path::{Path, PathBuf},
 };
 
-use kelpie_herdr::{CallError, Client};
-use kelpie_proto::{MAX_TRANSCRIPT_ITEMS, Transcript, TranscriptItem};
+use kelpie_herdr::{
+    CallError, Client,
+    generated::success_response::{AgentSessionRefKind, PaneInfo},
+};
+use kelpie_proto::{MAX_TRANSCRIPT_ITEMS, Transcript, TranscriptBranch, TranscriptItem};
+use serde_json::Value;
 
 use crate::config::TranscriptsConfig;
 
 pub mod claude;
+pub mod hermes;
+pub mod opencode;
+pub mod pi;
 
-/// How far back the first read of a long transcript goes. Most of a transcript is bookkeeping,
-/// so this is far more bytes than the items it yields.
-const MAX_INITIAL_BYTES: u64 = 16 * 1024 * 1024;
-/// Most bytes parsed per request; the rest comes with the next one.
-const MAX_READ_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_SUMMARY: usize = 200;
+/// Input fields that say what a tool call does, most telling first.
+const SUMMARY_FIELDS: &[&str] = &[
+    "command",
+    "file_path",
+    "filePath",
+    "notebook_path",
+    "path",
+    "pattern",
+    "query",
+    "url",
+    "description",
+    "skill",
+    "prompt",
+];
 
 /// Whether the app may read transcripts, and where each agent keeps them.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TranscriptPolicy {
-    /// Claude Code's configuration directory (`~/.claude`); `None`: transcripts are off.
+    /// Claude Code's configuration directory (`~/.claude`).
     claude_dir: Option<PathBuf>,
-}
-
-impl Default for TranscriptPolicy {
-    /// On, reading Claude Code's transcripts from `$CLAUDE_CONFIG_DIR` or `~/.claude`.
-    fn default() -> Self {
-        Self {
-            claude_dir: claude::default_dir(),
-        }
-    }
+    /// pi's agent directory (`~/.pi/agent`).
+    pi_dir: Option<PathBuf>,
+    /// opencode's database (`~/.local/share/opencode/opencode.db`).
+    opencode_db: Option<PathBuf>,
+    /// Hermes' home (`~/.hermes`).
+    hermes_dir: Option<PathBuf>,
 }
 
 impl TranscriptPolicy {
+    /// On, reading every supported agent's record from its usual place.
+    pub fn standard() -> Self {
+        Self {
+            claude_dir: claude::default_dir(),
+            pi_dir: pi::default_dir(),
+            opencode_db: opencode::default_db(),
+            hermes_dir: hermes::default_dir(),
+        }
+    }
+
     pub fn from_config(config: &TranscriptsConfig) -> Self {
         if config.enabled {
-            Self::default()
+            Self::standard()
         } else {
             Self::disabled()
         }
     }
 
+    /// No agent's record is read.
     pub fn disabled() -> Self {
-        Self { claude_dir: None }
+        Self::default()
     }
 
-    /// Transcripts of Claude Code read from `dir` instead of `~/.claude` (tests use their own).
-    pub fn with_claude_dir(dir: impl Into<PathBuf>) -> Self {
-        Self {
-            claude_dir: Some(dir.into()),
-        }
+    /// Claude Code's transcripts read from `dir` instead of `~/.claude` (tests use their own).
+    pub fn with_claude_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.claude_dir = Some(dir.into());
+        self
+    }
+
+    /// pi's sessions read from `dir` instead of `~/.pi/agent`.
+    pub fn with_pi_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.pi_dir = Some(dir.into());
+        self
+    }
+
+    /// opencode's conversations read from the database at `path`.
+    pub fn with_opencode_db(mut self, path: impl Into<PathBuf>) -> Self {
+        self.opencode_db = Some(path.into());
+        self
+    }
+
+    /// Hermes' conversations read from `dir` instead of `~/.hermes`.
+    pub fn with_hermes_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.hermes_dir = Some(dir.into());
+        self
     }
 
     pub fn enabled(&self) -> bool {
         self.claude_dir.is_some()
+            || self.pi_dir.is_some()
+            || self.opencode_db.is_some()
+            || self.hermes_dir.is_some()
     }
 }
 
@@ -83,105 +135,183 @@ pub(crate) enum TranscriptError {
     NotFound,
     #[error("cannot read the transcript: {0}")]
     Io(#[from] io::Error),
+    #[error("cannot read the agent's database: {0}")]
+    Database(#[from] rusqlite::Error),
     #[error(transparent)]
     Herdr(#[from] CallError),
 }
 
-/// A transcript file and the conversation it holds.
+/// A conversation and the file (or database) that holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Located {
+    /// Identifies the conversation; never contains `:`.
     pub(crate) session: String,
     pub(crate) path: PathBuf,
 }
 
+/// What an adapter read.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Page {
+    pub(crate) items: Vec<TranscriptItem>,
+    /// Where the next read continues; the adapter's own notation.
+    pub(crate) position: String,
+    /// `items` are the whole (recent) conversation, not what follows the given position.
+    pub(crate) reset: bool,
+    pub(crate) truncated: bool,
+    pub(crate) branches: Vec<TranscriptBranch>,
+    pub(crate) live: bool,
+}
+
+impl Page {
+    /// Keeps the last [`MAX_TRANSCRIPT_ITEMS`] of a whole conversation.
+    fn limit(mut self) -> Self {
+        if self.reset && self.items.len() > MAX_TRANSCRIPT_ITEMS {
+            self.items.drain(..self.items.len() - MAX_TRANSCRIPT_ITEMS);
+            self.truncated = true;
+            let kept: std::collections::HashSet<&str> =
+                self.items.iter().filter_map(item_id).collect();
+            self.branches
+                .retain(|branch| kept.contains(branch.item_id.as_str()));
+        }
+        self
+    }
+}
+
+fn item_id(item: &TranscriptItem) -> Option<&str> {
+    match item {
+        TranscriptItem::User { id, .. }
+        | TranscriptItem::Assistant { id, .. }
+        | TranscriptItem::ToolCall { id, .. }
+        | TranscriptItem::ToolResult { id, .. } => Some(id),
+        TranscriptItem::Unknown => None,
+    }
+}
+
 /// Reads the transcript of the agent in `pane_id`: what follows the cursor `after`, or the recent
-/// conversation when there is no cursor or it belongs to another conversation.
+/// conversation when there is no cursor or it belongs to another conversation. `branch` asks for
+/// another branch than the one the agent is on (see [`TranscriptBranch`]).
 pub(crate) async fn read(
     herdr: &Client,
     policy: &TranscriptPolicy,
     pane_id: &str,
     after: Option<&str>,
+    branch: Option<&str>,
 ) -> Result<Transcript, TranscriptError> {
-    let claude_dir = policy.claude_dir.clone().ok_or(TranscriptError::Disabled)?;
+    if !policy.enabled() {
+        return Err(TranscriptError::Disabled);
+    }
     let pane = herdr.pane_get(pane_id).await?;
     let agent = pane.agent.clone().ok_or(TranscriptError::NoAgent)?;
-    let located = match agent.as_str() {
-        "claude" => claude::locate(herdr, &claude_dir, &pane).await?,
-        _ => return Err(TranscriptError::Unsupported(agent)),
-    };
-    let from = after
-        .and_then(|cursor| cursor.rsplit_once(':'))
-        .filter(|(session, _)| *session == located.session)
-        .and_then(|(_, offset)| offset.parse::<u64>().ok());
-    let path = located.path.clone();
-    let chunk = tokio::task::spawn_blocking(move || read_file(&path, from, claude::parse_line))
-        .await
-        .map_err(io::Error::other)??;
-    // Never log the path (it names the project) or any content.
-    tracing::debug!(pane = %pane_id, items = chunk.items.len(), reset = chunk.reset, "transcript");
-    Ok(Transcript {
-        pane_id: pane.pane_id,
-        agent,
-        cursor: format!("{}:{}", located.session, chunk.end),
-        session: located.session,
-        items: chunk.items,
-        reset: chunk.reset,
-        truncated: chunk.truncated,
-    })
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Chunk {
-    items: Vec<TranscriptItem>,
-    /// Offset after the last complete line read.
-    end: u64,
-    reset: bool,
-    truncated: bool,
-}
-
-/// Parses the complete lines of `path` from offset `from` (or, without a usable offset, its last
-/// [`MAX_INITIAL_BYTES`]). `parse` gets a line and its offset, and appends the items it holds.
-fn read_file(
-    path: &Path,
-    from: Option<u64>,
-    parse: fn(&[u8], u64, &mut Vec<TranscriptItem>),
-) -> io::Result<Chunk> {
-    let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
-    // An offset past the end means the file was replaced: start over.
-    let from = from.filter(|offset| *offset <= len);
-    let reset = from.is_none();
-    let mut start = from.unwrap_or_else(|| len.saturating_sub(MAX_INITIAL_BYTES));
-    let mut truncated = reset && start > 0;
-    file.seek(SeekFrom::Start(start))?;
-    let mut reader = BufReader::new(file);
-    let mut line = Vec::new();
-    if truncated {
-        // Most likely the middle of a line: drop the rest of it.
-        start += reader.read_until(b'\n', &mut line)? as u64;
-    }
-    let mut items = Vec::new();
-    let mut end = start;
-    while end - start < MAX_READ_BYTES {
-        line.clear();
-        let read = reader.read_until(b'\n', &mut line)? as u64;
-        // A line without its newline is still being written.
-        if line.last() != Some(&b'\n') {
-            break;
+    let unsupported = || TranscriptError::Unsupported(agent.clone());
+    type Reader = fn(&Located, Option<&str>, Option<&str>) -> Result<Page, TranscriptError>;
+    let (located, reader): (Located, Reader) = match agent.as_str() {
+        "claude" => {
+            let dir = policy.claude_dir.as_deref().ok_or_else(unsupported)?;
+            (claude::locate(herdr, dir, &pane).await?, claude::read)
         }
-        parse(&line, end, &mut items);
-        end += read;
+        "pi" => {
+            let dir = policy.pi_dir.clone().ok_or_else(unsupported)?;
+            (blocking(move || pi::locate(&dir, &pane)).await?, pi::read)
+        }
+        "opencode" => {
+            let db = policy.opencode_db.clone().ok_or_else(unsupported)?;
+            let located = blocking(move || opencode::locate(&db, &pane)).await?;
+            (located, opencode::read)
+        }
+        "hermes" => {
+            let dir = policy.hermes_dir.clone().ok_or_else(unsupported)?;
+            let located = blocking(move || hermes::locate(&dir, &pane)).await?;
+            (located, hermes::read)
+        }
+        _ => return Err(unsupported()),
+    };
+    let position = after
+        .and_then(|cursor| cursor.split_once(':'))
+        .filter(|(session, _)| *session == located.session)
+        .map(|(_, position)| position.to_owned());
+    let branch = branch.map(str::to_owned);
+    let page = {
+        let located = located.clone();
+        blocking(move || reader(&located, position.as_deref(), branch.as_deref())).await?
     }
-    if reset && items.len() > MAX_TRANSCRIPT_ITEMS {
-        items.drain(..items.len() - MAX_TRANSCRIPT_ITEMS);
-        truncated = true;
-    }
-    Ok(Chunk {
-        items,
-        end,
-        reset,
-        truncated,
+    .limit();
+    // Never log the path (it names the project) or any content.
+    tracing::debug!(pane = %pane_id, %agent, items = page.items.len(), reset = page.reset, "transcript");
+    Ok(Transcript {
+        pane_id: pane_id.to_owned(),
+        agent,
+        cursor: format!("{}:{}", located.session, page.position),
+        session: located.session,
+        items: page.items,
+        reset: page.reset,
+        truncated: page.truncated,
+        branches: page.branches,
+        live: page.live,
     })
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, TranscriptError> + Send + 'static,
+) -> Result<T, TranscriptError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(io::Error::other)?
+}
+
+/// The session id herdr reports for `pane`, if it reports one by id.
+fn reported_id(pane: &PaneInfo) -> Option<&str> {
+    pane.agent_session
+        .as_ref()
+        .filter(|session| session.kind == AgentSessionRefKind::Id)
+        .map(|session| session.value.as_str())
+        .filter(|id| is_session_id(id))
+}
+
+/// The transcript file herdr reports for `pane`, if it reports one by path.
+fn reported_path(pane: &PaneInfo) -> Option<&Path> {
+    pane.agent_session
+        .as_ref()
+        .filter(|session| session.kind == AgentSessionRefKind::Path)
+        .map(|session| Path::new(&session.value))
+}
+
+/// A transcript named by its path, accepted only as a `.jsonl` file inside `root`: the path
+/// comes from whatever reported it to herdr, and the bridge reads nothing else on its say-so.
+fn file_inside(root: &Path, path: &Path) -> Option<Located> {
+    let root = fs::canonicalize(root).ok()?;
+    let path = fs::canonicalize(path).ok()?;
+    let session = path.file_stem()?.to_str()?;
+    (path.starts_with(&root)
+        && path.extension().is_some_and(|e| e == "jsonl")
+        && is_session_id(session)
+        && path.is_file())
+    .then(|| Located {
+        session: session.to_owned(),
+        path: path.clone(),
+    })
+}
+
+/// Session ids are UUIDs or similar short tokens; anything that could leave a directory, or
+/// break the cursor's `session:position` form, is refused.
+fn is_session_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Opens an agent's database without ever writing to it.
+fn open_database(path: &Path) -> Result<rusqlite::Connection, TranscriptError> {
+    use rusqlite::OpenFlags;
+    if !path.is_file() {
+        return Err(TranscriptError::NotFound);
+    }
+    let db = rusqlite::Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    db.busy_timeout(std::time::Duration::from_secs(2))?;
+    Ok(db)
 }
 
 /// `text` cut to at most `max` bytes at a character boundary, with an ellipsis when cut.
@@ -196,79 +326,94 @@ pub(crate) fn clip(text: &str, max: usize) -> String {
     format!("{}…", &text[..end])
 }
 
+/// A tool call item from the call's `input` (any JSON; null for none).
+fn tool_call(id: String, tool_id: &str, name: &str, input: Option<&Value>) -> TranscriptItem {
+    let input = input.filter(|input| !input.is_null());
+    TranscriptItem::ToolCall {
+        id,
+        tool_id: tool_id.to_owned(),
+        name: name.to_owned(),
+        summary: input.map(summary).unwrap_or_default(),
+        input: input
+            .and_then(|input| serde_json::to_string_pretty(input).ok())
+            .map(|json| clip(&json, kelpie_proto::MAX_TRANSCRIPT_TOOL_TEXT)),
+    }
+}
+
+/// One line for a tool call: the first line of its most telling input field.
+fn summary(input: &Value) -> String {
+    SUMMARY_FIELDS
+        .iter()
+        .find_map(|field| input.get(field).and_then(Value::as_str))
+        .and_then(|value| value.lines().find(|line| !line.trim().is_empty()))
+        .map(|line| clip(line.trim(), MAX_SUMMARY))
+        .unwrap_or_default()
+}
+
+/// Text of a message's content: a string, or blocks of which the text ones are kept.
+fn content_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .map(|block| match block.get("type").and_then(Value::as_str) {
+                Some("text") => block.get("text").and_then(Value::as_str).unwrap_or(""),
+                Some("image") => "[image]",
+                _ => "",
+            })
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-
     use super::*;
-
-    fn numbered(line: &[u8], offset: u64, out: &mut Vec<TranscriptItem>) {
-        out.push(TranscriptItem::User {
-            id: offset.to_string(),
-            text: String::from_utf8_lossy(line).trim().to_owned(),
-        });
-    }
-
-    fn texts(chunk: &Chunk) -> Vec<&str> {
-        chunk
-            .items
-            .iter()
-            .map(|item| match item {
-                TranscriptItem::User { text, .. } => text.as_str(),
-                _ => unreachable!(),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn reads_complete_lines_and_resumes_at_the_cursor() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.jsonl");
-        let mut file = File::create(&path).unwrap();
-        write!(file, "one\ntwo\nthr").unwrap();
-
-        let first = read_file(&path, None, numbered).unwrap();
-        assert_eq!(texts(&first), ["one", "two"]);
-        assert_eq!((first.end, first.reset, first.truncated), (8, true, false));
-
-        let idle = read_file(&path, Some(first.end), numbered).unwrap();
-        assert!(idle.items.is_empty() && !idle.reset);
-        assert_eq!(idle.end, 8);
-
-        writeln!(file, "ee").unwrap();
-        let next = read_file(&path, Some(first.end), numbered).unwrap();
-        assert_eq!(texts(&next), ["three"]);
-        assert_eq!(next.end, 14);
-
-        // A cursor past the end (the file was replaced) starts over.
-        let replaced = read_file(&path, Some(99), numbered).unwrap();
-        assert!(replaced.reset);
-        assert_eq!(texts(&replaced), ["one", "two", "three"]);
-    }
-
-    #[test]
-    fn a_long_transcript_starts_with_its_recent_part() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.jsonl");
-        let mut file = File::create(&path).unwrap();
-        let filler = "x".repeat(1024 * 1024);
-        for _ in 0..17 {
-            writeln!(file, "{filler}").unwrap();
-        }
-        for n in 0..MAX_TRANSCRIPT_ITEMS + 10 {
-            writeln!(file, "{n}").unwrap();
-        }
-        let chunk = read_file(&path, None, numbered).unwrap();
-        assert!(chunk.reset && chunk.truncated);
-        assert_eq!(chunk.items.len(), MAX_TRANSCRIPT_ITEMS);
-        assert_eq!(texts(&chunk)[0], "10");
-        assert_eq!(chunk.end, file.metadata().unwrap().len());
-    }
 
     #[test]
     fn clip_respects_character_boundaries() {
         assert_eq!(clip("abc", 3), "abc");
         assert_eq!(clip("abcd", 3), "abc…");
         assert_eq!(clip("aé", 2), "a…");
+    }
+
+    #[test]
+    fn a_long_conversation_keeps_its_end_and_the_forks_in_it() {
+        let user = |n: usize| TranscriptItem::User {
+            id: n.to_string(),
+            text: String::new(),
+        };
+        let fork = |n: usize| TranscriptBranch {
+            item_id: n.to_string(),
+            index: 0,
+            leaves: vec![],
+        };
+        let page = Page {
+            items: (0..MAX_TRANSCRIPT_ITEMS + 5).map(user).collect(),
+            reset: true,
+            branches: vec![fork(2), fork(7)],
+            ..Page::default()
+        }
+        .limit();
+        assert!(page.truncated);
+        assert_eq!(page.items.len(), MAX_TRANSCRIPT_ITEMS);
+        assert_eq!(page.items[0], user(5));
+        assert_eq!(page.branches, [fork(7)]);
+    }
+
+    #[test]
+    fn session_ids_cannot_leave_a_directory_or_split_a_cursor() {
+        for ok in [
+            "0a1b-2c",
+            "ses_dbff54506ffe4f9SIamqpQuGMV",
+            "20261205_101500_ab12",
+        ] {
+            assert!(is_session_id(ok), "{ok}");
+        }
+        for bad in ["", "../x", "a/b", "a:b", "a.b", "a b"] {
+            assert!(!is_session_id(bad), "{bad}");
+        }
     }
 }

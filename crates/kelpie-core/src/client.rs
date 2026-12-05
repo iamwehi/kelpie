@@ -9,8 +9,8 @@ use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use kelpie_proto::{
     AgentList, DEVICE_HEADER, Event, EventDecodeError, Info, NewSession, NewUpload, PaneInput,
-    PaneOutput, Problem, SessionOptions, SessionStarted, Transcript, UploadProgress, UploadStarted,
-    Uploaded,
+    PaneOutput, Problem, PushSubscription, SessionOptions, SessionStarted, Transcript,
+    UploadProgress, UploadStarted, Uploaded,
 };
 use serde::de::DeserializeOwned;
 
@@ -186,6 +186,28 @@ impl BridgeClient {
             .map(drop)
     }
 
+    /// `PUT /v1/push`: send this device's notifications to `subscription`.
+    pub async fn set_push(&self, subscription: &PushSubscription) -> Result<(), ClientError> {
+        let body = serde_json::to_vec(subscription)?;
+        self.send(http::Method::PUT, "/v1/push", &[], Some(body))
+            .await
+            .map(drop)
+    }
+
+    /// `DELETE /v1/push`: stop notifying this device.
+    pub async fn remove_push(&self) -> Result<(), ClientError> {
+        self.send(http::Method::DELETE, "/v1/push", &[], None)
+            .await
+            .map(drop)
+    }
+
+    /// `POST /v1/push/test`: the bridge sends this device a test notification now.
+    pub async fn test_push(&self) -> Result<(), ClientError> {
+        self.send(http::Method::POST, "/v1/push/test", &[], None)
+            .await
+            .map(drop)
+    }
+
     /// `GET /v1/info`.
     pub async fn info(&self) -> Result<Info, ClientError> {
         self.get_json("/v1/info").await
@@ -210,15 +232,20 @@ impl BridgeClient {
     }
 
     /// `GET /v1/panes/{id}/transcript`: the conversation after the cursor `after`, or its recent
-    /// part.
+    /// part; of the branch continuing from `branch` instead of the agent's current one.
     pub async fn transcript(
         &self,
         pane_id: &str,
         after: Option<&str>,
+        branch: Option<&str>,
     ) -> Result<Transcript, ClientError> {
         let mut path = format!("/v1/panes/{}/transcript", encode_segment(pane_id));
-        if let Some(cursor) = after {
-            path += &format!("?after={}", encode_segment(cursor));
+        let mut separator = '?';
+        for (name, value) in [("after", after), ("branch", branch)] {
+            if let Some(value) = value {
+                path += &format!("{separator}{name}={}", encode_segment(value));
+                separator = '&';
+            }
         }
         self.get_json(&path).await
     }
@@ -389,6 +416,7 @@ mod tests {
             },
             capabilities: vec!["events".into()],
             max_upload_bytes: None,
+            push_key: None,
         };
         let peer = serve("dev-1", vec![Reply::json("200 OK", &info)]);
         let got = timeout(WAIT, peer.client.info())

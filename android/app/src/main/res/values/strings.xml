@@ -136,6 +136,11 @@
     <string name="chat_truncated">Earlier messages are not shown here.</string>
     <string name="chat_blocked">Waiting for you</string>
     <string name="chat_working">Working…</string>
+    <string name="chat_branch_position">%1$d / %2$d</string>
+    <string name="chat_previous_branch">Previous branch</string>
+    <string name="chat_next_branch">Next branch</string>
+    <string name="chat_other_branch">An earlier branch. Replies go to the current one.</string>
+    <string name="chat_current_branch">Current branch</string>
     <string name="chat_tool_input">Input</string>
     <string name="chat_tool_result">Result</string>
     <string name="chat_tool_failed">Failed</string>

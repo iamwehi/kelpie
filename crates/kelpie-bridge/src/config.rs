@@ -8,6 +8,7 @@ use std::{
 };
 
 use kelpie_herdr::launch::AGENT_KINDS;
+use kelpie_proto::AgentStatus;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +32,57 @@ pub struct Config {
     /// Agents' conversations as structured text.
     #[serde(default)]
     pub transcripts: TranscriptsConfig,
+    /// Notifications sent to the app through UnifiedPush (Web Push).
+    #[serde(default)]
+    pub push: PushConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushConfig {
+    /// Whether the app may register for notifications.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Statuses that notify: any of `blocked`, `error`, `done`.
+    #[serde(default = "default_push_notify")]
+    pub notify: Vec<AgentStatus>,
+    /// Seconds a status must last before it is notified (agents flicker between states).
+    #[serde(default = "default_push_debounce")]
+    pub debounce_secs: u64,
+    /// Include the last lines of a blocked agent's screen (encrypted for the phone).
+    #[serde(default = "default_true")]
+    pub excerpt: bool,
+    /// Accept `http://` endpoints, e.g. a push server on the local network.
+    #[serde(default)]
+    pub allow_http: bool,
+    /// Contact for push services (VAPID `sub`), e.g. `mailto:you@example.org`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact: Option<String>,
+}
+
+impl Default for PushConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            notify: default_push_notify(),
+            debounce_secs: default_push_debounce(),
+            excerpt: true,
+            allow_http: false,
+            contact: None,
+        }
+    }
+}
+
+/// Statuses `[push] notify` may name.
+pub const PUSH_STATUSES: [AgentStatus; 3] =
+    [AgentStatus::Blocked, AgentStatus::Error, AgentStatus::Done];
+
+fn default_push_notify() -> Vec<AgentStatus> {
+    PUSH_STATUSES.to_vec()
+}
+
+fn default_push_debounce() -> u64 {
+    5
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +243,7 @@ impl Config {
             sessions: SessionsConfig::default(),
             uploads: UploadsConfig::default(),
             transcripts: TranscriptsConfig::default(),
+            push: PushConfig::default(),
         }
     }
 
@@ -223,6 +276,28 @@ impl Config {
                     AGENT_KINDS.join(", ")
                 ),
             });
+        }
+        let invalid = |message: String| ConfigError::Invalid {
+            path: path.to_owned(),
+            message,
+        };
+        if let Some(bad) = config
+            .push
+            .notify
+            .iter()
+            .find(|s| !PUSH_STATUSES.contains(s))
+        {
+            return Err(invalid(format!(
+                "[push] notify: {:?} cannot be notified (use blocked, error and done)",
+                status_name(*bad)
+            )));
+        }
+        if let Some(contact) = &config.push.contact
+            && !(contact.starts_with("mailto:") || contact.starts_with("https://"))
+        {
+            return Err(invalid(format!(
+                "[push] contact: {contact:?} must start with mailto: or https://"
+            )));
         }
         Ok(config)
     }
@@ -291,7 +366,38 @@ impl Config {
         out += &format!("max_mb = {}\n", self.uploads.max_mb);
         out += "\n[transcripts]\n# Lets the app show conversations as text, read from the agents' own transcript files.\n";
         out += &format!("enabled = {}\n", self.transcripts.enabled);
+        out += "\n[push]\n# Lets the app register for notifications (UnifiedPush). Messages are encrypted for the phone.\n";
+        out += &format!("enabled = {}\n", self.push.enabled);
+        out += "# Statuses that notify: blocked, error, done.\n";
+        out += &format!(
+            "notify = {}\n",
+            toml::Value::Array(
+                self.push
+                    .notify
+                    .iter()
+                    .map(|s| toml::Value::String(status_name(*s).into()))
+                    .collect()
+            )
+        );
+        out += "# Seconds a status must last before it is notified.\n";
+        out += &format!("debounce_secs = {}\n", self.push.debounce_secs);
+        out += "# Include the last lines of a blocked agent's screen.\n";
+        out += &format!("excerpt = {}\n", self.push.excerpt);
+        out += "# Accept http:// push endpoints (e.g. a ntfy server on the local network).\n";
+        out += &format!("allow_http = {}\n", self.push.allow_http);
+        out += "# Contact for push services (VAPID \"sub\").\n";
+        out += &line(
+            "contact",
+            self.push.contact.as_deref().map(quote),
+            "\"mailto:you@example.org\"",
+        );
         out
+    }
+
+    /// Where the bridge keeps its push key and the devices' push subscriptions: next to the
+    /// configuration file.
+    pub fn push_state_path(config_path: &Path) -> PathBuf {
+        config_path.with_file_name("push.json")
     }
 
     pub fn socket_path(&self) -> Result<PathBuf, ConfigError> {
@@ -300,6 +406,13 @@ impl Config {
             None => default_socket_path(),
         }
     }
+}
+
+fn status_name(status: AgentStatus) -> String {
+    serde_json::to_value(status)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -344,6 +457,9 @@ mod tests {
         config.herdr.session = Some("work".into());
         config.api.socket = Some("/run/k.sock".into());
         config.sessions.agents = Some(vec!["claude".into(), "codex".into()]);
+        config.push.notify = vec![AgentStatus::Blocked];
+        config.push.contact = Some("mailto:me@example.org".into());
+        config.push.allow_http = true;
         let parsed: Config = toml::from_str(&config.to_toml()).unwrap();
         assert_eq!(parsed, config);
     }
@@ -370,5 +486,30 @@ mod tests {
         assert!(err.to_string().contains("\"bash\""), "{err}");
         fs::write(&path, format!("{base}enabled = false\n")).unwrap();
         assert!(!Config::load(&path).unwrap().sessions.enabled);
+    }
+}
+
+#[cfg(test)]
+mod push_tests {
+    use super::*;
+
+    #[test]
+    fn push_defaults_and_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let base = "host_id = \"a\"\nhost_label = \"b\"\n";
+        fs::write(&path, base).unwrap();
+        let config = Config::load(&path).unwrap();
+        assert_eq!(config.push, PushConfig::default());
+        assert_eq!(config.push.notify, PUSH_STATUSES.to_vec());
+        for (bad, needle) in [
+            ("notify = [\"working\"]", "working"),
+            ("contact = \"me@example.org\"", "mailto:"),
+        ] {
+            fs::write(&path, format!("{base}[push]\n{bad}\n")).unwrap();
+            let err = Config::load(&path).unwrap_err().to_string();
+            assert!(err.contains(needle), "{err}");
+        }
+        assert_eq!(Config::push_state_path(&path), dir.path().join("push.json"));
     }
 }

@@ -13,8 +13,8 @@ use std::{
 };
 
 use kelpie_proto::{
-    Agent, Event, NewSession, PaneInput, PaneOutput, SessionOptions, SessionStarted, Transcript,
-    Uploaded,
+    Agent, Event, NewSession, PaneInput, PaneOutput, PushSubscription, SessionOptions,
+    SessionStarted, Transcript, Uploaded,
 };
 use tokio::task::JoinHandle;
 
@@ -77,6 +77,24 @@ pub struct HostState {
     pub transcripts: bool,
     /// Largest file the bridge accepts (`None`: no uploads), as last reported.
     pub max_upload_bytes: Option<u64>,
+    /// The bridge's VAPID key to register for push with; `None` when it sends no
+    /// notifications (or is not connected yet).
+    pub push_key: Option<String>,
+    /// Whether this device's notifications reach the host.
+    pub push: PushState,
+}
+
+/// This device's push registration with one host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushState {
+    /// The host sends no notifications, or has not been reached yet.
+    Unavailable,
+    /// The host could notify, but has no endpoint from this device yet.
+    Unregistered,
+    /// The host has this device's endpoint.
+    Registered,
+    /// Giving the host the endpoint failed.
+    Failed(String),
 }
 
 /// One agent in the merged list.
@@ -114,6 +132,8 @@ struct Host {
     state: HostState,
     agents: BTreeMap<String, Agent>,
     task: Option<JoinHandle<()>>,
+    /// Where this device wants the host's notifications; sent on every connection.
+    push: Option<PushSubscription>,
 }
 
 struct Inner {
@@ -185,10 +205,12 @@ impl HostManager {
                     abort(host);
                 }
             }
-            for host in built {
-                if let Some(old) = hosts.insert(host.config.id.clone(), host) {
+            for mut host in built {
+                if let Some(old) = hosts.remove(&host.config.id) {
+                    host.push = old.push.clone();
                     abort(old);
                 }
+                hosts.insert(host.config.id.clone(), host);
             }
         }
         if *self.inner.running.lock().expect("running lock") {
@@ -219,9 +241,12 @@ impl HostManager {
                 close: false,
                 transcripts: false,
                 max_upload_bytes: None,
+                push_key: None,
+                push: PushState::Unavailable,
             },
             agents: BTreeMap::new(),
             task: None,
+            push: None,
             config,
         })
     }
@@ -297,8 +322,12 @@ impl HostManager {
         host_id: &str,
         pane_id: &str,
         after: Option<&str>,
+        branch: Option<&str>,
     ) -> Result<Transcript, HostError> {
-        Ok(self.client(host_id)?.transcript(pane_id, after).await?)
+        Ok(self
+            .client(host_id)?
+            .transcript(pane_id, after, branch)
+            .await?)
     }
 
     /// Sends text and keys to a pane.
@@ -327,6 +356,47 @@ impl HostManager {
     ) -> Result<Uploaded, HostError> {
         let client = self.client(host_id)?;
         Ok(upload::send(&client, name, size, source, progress).await?)
+    }
+
+    /// Sends `host_id`'s notifications to `subscription` (`None`: stop). Kept for the host's
+    /// future connections; sent at once when it is connected.
+    pub fn set_push(
+        &self,
+        host_id: &str,
+        subscription: Option<PushSubscription>,
+    ) -> Result<(), HostError> {
+        let client = {
+            let mut hosts = self.inner.hosts.lock().expect("hosts lock");
+            let host = hosts
+                .get_mut(host_id)
+                .ok_or_else(|| HostError::UnknownHost(host_id.to_owned()))?;
+            if host.push == subscription {
+                return Ok(());
+            }
+            host.push.clone_from(&subscription);
+            let live = host.state.status == HostStatus::Connected && host.state.push_key.is_some();
+            live.then(|| host.client.clone())
+        };
+        let Some(client) = client else {
+            return Ok(());
+        };
+        let inner = self.inner.clone();
+        let host_id = host_id.to_owned();
+        self.runtime.spawn(async move {
+            let state = register_push(&client, subscription.as_ref()).await;
+            update(&inner, &host_id, |h| {
+                // Only if nothing newer was asked for meanwhile.
+                if h.push == subscription {
+                    h.state.push = state;
+                }
+            });
+        });
+        Ok(())
+    }
+
+    /// Asks the host to send this device a test notification now.
+    pub async fn test_push(&self, host_id: &str) -> Result<(), HostError> {
+        Ok(self.client(host_id)?.test_push().await?)
     }
 
     /// What the host offers for a new session.
@@ -482,6 +552,39 @@ impl SessionError {
     }
 }
 
+/// Gives the host this device's endpoint (or takes it back).
+async fn register_push(
+    client: &BridgeClient,
+    subscription: Option<&PushSubscription>,
+) -> PushState {
+    let result = match subscription {
+        Some(subscription) => client.set_push(subscription).await,
+        None => match client.remove_push().await {
+            // Nothing registered: that is what was asked for.
+            Err(ClientError::Status { status: 404, .. }) => Ok(()),
+            other => other,
+        },
+    };
+    match (result, subscription) {
+        (Ok(()), Some(_)) => PushState::Registered,
+        (Ok(()), None) => PushState::Unregistered,
+        (Err(e), _) => {
+            tracing::info!(error = %e, "push registration failed");
+            PushState::Failed(match e {
+                ClientError::Status {
+                    problem:
+                        Some(kelpie_proto::Problem {
+                            detail: Some(detail),
+                            ..
+                        }),
+                    ..
+                } => detail,
+                e => e.to_string(),
+            })
+        }
+    }
+}
+
 async fn host_session(inner: &Inner, host_id: &str) -> Result<(), SessionError> {
     let (client, ssh, expected_id) = {
         let hosts = inner.hosts.lock().expect("hosts lock");
@@ -504,8 +607,21 @@ async fn host_session(inner: &Inner, host_id: &str) -> Result<(), SessionError> 
         Some(ssh) => Some(ssh.security().await?.iter().all(|h| h.post_quantum())),
         None => None,
     };
+    let push_key = info
+        .push_key
+        .filter(|_| info.capabilities.iter().any(|c| c == "push"));
+    let subscription = {
+        let hosts = inner.hosts.lock().expect("hosts lock");
+        hosts.get(host_id).and_then(|h| h.push.clone())
+    };
+    let push = match (&push_key, &subscription) {
+        (None, _) => PushState::Unavailable,
+        (Some(_), None) => PushState::Unregistered,
+        (Some(_), Some(subscription)) => register_push(&client, Some(subscription)).await,
+    };
     let list = client.agents().await?;
     let mut events = client.events(Some(&list.cursor)).await?;
+    let mut stale_push = None;
     update(inner, host_id, |h| {
         h.state.status = HostStatus::Connected;
         h.state.herdr_connected = info.herdr.connected;
@@ -516,12 +632,26 @@ async fn host_session(inner: &Inner, host_id: &str) -> Result<(), SessionError> 
             .max_upload_bytes
             .filter(|_| info.capabilities.iter().any(|c| c == "uploads"));
         h.state.post_quantum = post_quantum;
+        h.state.push_key = push_key.clone();
+        h.state.push = push;
+        // Set while connecting, when `set_push` could not send it: send it now.
+        if h.push != subscription && push_key.is_some() {
+            stale_push = Some(h.push.clone());
+        }
         h.agents = list
             .agents
             .into_iter()
             .map(|a| (a.pane_id.clone(), a))
             .collect();
     });
+    if let Some(subscription) = stale_push {
+        let state = register_push(&client, subscription.as_ref()).await;
+        update(inner, host_id, |h| {
+            if h.push == subscription {
+                h.state.push = state;
+            }
+        });
+    }
     while let Some(received) = events.next().await? {
         match received.event {
             Event::Agent(agent) => update(inner, host_id, |h| {
