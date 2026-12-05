@@ -87,8 +87,10 @@ jobs:
       # cargo-fuzz has no --locked flag; fail here if fuzz/Cargo.lock is stale.
       - working-directory: fuzz
         run: cargo +nightly-2026-12-01 fetch --locked
+      # taiki-e's prebuilt cargo-fuzz is a musl binary, so it defaults to the
+      # (statically linked, sanitizer-incompatible) musl target. Name the host.
       - working-directory: fuzz
-        run: cargo +nightly-2026-12-01 fuzz run ${{ matrix.target }} -- -max_total_time=120
+        run: cargo +nightly-2026-12-01 fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} -- -max_total_time=120
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
