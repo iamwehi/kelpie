@@ -33,6 +33,7 @@ jobs:
       version_code: ${{ steps.meta.outputs.version_code }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       image: ${{ steps.meta.outputs.image }}
+      revision: ${{ steps.meta.outputs.revision }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,12 +87,14 @@ jobs:
 
           owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
           image="ghcr.io/$owner/kelpie-bridge"
+          revision="$(git rev-parse HEAD)"
 
           {
             echo "version=$version"
             echo "version_code=$version_code"
             echo "prerelease=$prerelease"
             echo "image=$image"
+            echo "revision=$revision"
           } >> "$GITHUB_OUTPUT"
 
           {
@@ -122,6 +125,25 @@ jobs:
       - run: cargo nextest run --workspace --locked --no-tests=pass
       - run: cargo test --workspace --doc --locked
       - run: cargo deny --locked check
+
+  terminal:
+    name: Terminal emulation (kelpie-core with libghostty-vt)
+    needs: prepare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-vt
+      - name: Install Zig and libghostty-vt (pinned, checksum-verified)
+        run: |
+          echo "ZIG=$(ZIG_HOME="$RUNNER_TEMP/zig" scripts/install-zig.sh)" >> "$GITHUB_ENV"
+          scripts/fetch-libghostty-vt.sh
+      - run: cargo clippy --locked -p kelpie-core --features vt --all-targets
+      - run: cargo test --locked -p kelpie-core --features vt
 
   binaries:
     name: Binary (${{ matrix.target }})
@@ -195,7 +217,7 @@ jobs:
           tags: ${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.version }}-${{ matrix.arch }}
           build-args: |
             VERSION=${{ needs.prepare.outputs.version }}
-            REVISION=${{ github.sha }}
+            REVISION=${{ needs.prepare.outputs.revision }}
           cache-from: type=gha,scope=kelpie-bridge-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=kelpie-bridge-${{ matrix.arch }}
 
@@ -305,7 +327,7 @@ jobs:
 
   release:
     name: Publish GitHub release
-    needs: [prepare, rust, binaries, docker-merge, android]
+    needs: [prepare, rust, terminal, binaries, docker-merge, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

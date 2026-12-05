@@ -41,6 +41,10 @@ cd android
 ./gradlew check assembleDebug        # needs Android SDK 37, NDK r30 and cargo-ndk
 ```
 
+Tagged releases (`v0.1.0`) publish `kelpie-bridge` and `kelpie-cli` tarballs for Linux
+x86_64/aarch64 and macOS arm64, a multi-arch `ghcr.io/<owner>/kelpie-bridge` image, and APKs.
+Maintainers: see [.github/RELEASING.md](.github/RELEASING.md).
+
 ## Pairing a machine with the app
 
 The machine needs sshd running and reachable from the phone (on macOS: System Settings › General ›

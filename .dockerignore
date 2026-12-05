@@ -5,6 +5,5 @@ third_party/
 .git/
 .github/
 docs/
-tools/
 assets/
 *.log
