@@ -7,8 +7,7 @@
 //! and anything unexpected is skipped.
 
 use std::{
-    fs::{self, File},
-    io::{self, BufRead, BufReader, Seek, SeekFrom},
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -21,14 +20,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Located, Page, TranscriptError, clip, content_text, file_inside, is_session_id, tool_call,
+    Located, Page, TranscriptError, clip, content_text, file_inside, is_session_id, tail_file,
+    tool_call,
 };
-
-/// How far back the first read of a long transcript goes. Most of a transcript is bookkeeping,
-/// so this is far more bytes than the items it yields.
-const MAX_INITIAL_BYTES: u64 = 16 * 1024 * 1024;
-/// Most bytes parsed per request; the rest comes with the next one.
-const MAX_READ_BYTES: u64 = 32 * 1024 * 1024;
 
 /// User entries starting like this were written by Claude Code, not by the user.
 const MACHINE_PREFIXES: &[&str] = &[
@@ -175,49 +169,7 @@ pub(super) fn read(
     position: Option<&str>,
     _branch: Option<&str>,
 ) -> Result<Page, TranscriptError> {
-    Ok(read_file(
-        &located.path,
-        position.and_then(|p| p.parse().ok()),
-    )?)
-}
-
-/// Parses the complete lines of `path` from offset `from` (or, without a usable offset, its last
-/// [`MAX_INITIAL_BYTES`]).
-fn read_file(path: &Path, from: Option<u64>) -> io::Result<Page> {
-    let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
-    // An offset past the end means the file was replaced: start over.
-    let from = from.filter(|offset| *offset <= len);
-    let reset = from.is_none();
-    let mut start = from.unwrap_or_else(|| len.saturating_sub(MAX_INITIAL_BYTES));
-    let truncated = reset && start > 0;
-    file.seek(SeekFrom::Start(start))?;
-    let mut reader = BufReader::new(file);
-    let mut line = Vec::new();
-    if truncated {
-        // Most likely the middle of a line: drop the rest of it.
-        start += reader.read_until(b'\n', &mut line)? as u64;
-    }
-    let mut items = Vec::new();
-    let mut end = start;
-    while end - start < MAX_READ_BYTES {
-        line.clear();
-        let read = reader.read_until(b'\n', &mut line)? as u64;
-        // A line without its newline is still being written.
-        if line.last() != Some(&b'\n') {
-            break;
-        }
-        parse_line(&line, end, &mut items);
-        end += read;
-    }
-    Ok(Page {
-        items,
-        position: end.to_string(),
-        reset,
-        truncated,
-        branches: Vec::new(),
-        live: true,
-    })
+    Ok(tail_file(&located.path, position, parse_line)?)
 }
 
 /// Appends the items of one transcript line (which starts at `offset`) to `out`.
@@ -307,6 +259,11 @@ fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    use std::{
+        fs::File,
+        io::{Seek, SeekFrom},
+    };
 
     use super::*;
 
@@ -483,22 +440,25 @@ mod tests {
         let end = file.metadata().unwrap().len();
         write!(file, "{{\"type\":\"user\",\"mess").unwrap();
 
-        let first = read_file(&path, None).unwrap();
+        let first = tail_file(&path, None, parse_line).unwrap();
         assert_eq!(texts(&first), ["one", "two"]);
         assert_eq!(first.position, end.to_string());
         assert!(first.reset && !first.truncated && first.live);
 
-        let idle = read_file(&path, Some(end)).unwrap();
+        let idle = tail_file(&path, Some(&end.to_string()), parse_line).unwrap();
         assert!(idle.items.is_empty() && !idle.reset);
         assert_eq!(idle.position, first.position);
 
         file.set_len(end).unwrap();
         file.seek(SeekFrom::Start(end)).unwrap();
         write!(file, "{}", line("three")).unwrap();
-        assert_eq!(texts(&read_file(&path, Some(end)).unwrap()), ["three"]);
+        assert_eq!(
+            texts(&tail_file(&path, Some(&end.to_string()), parse_line).unwrap()),
+            ["three"]
+        );
 
         // A position past the end (the file was replaced) starts over.
-        let replaced = read_file(&path, Some(1 << 40)).unwrap();
+        let replaced = tail_file(&path, Some("1099511627776"), parse_line).unwrap();
         assert!(replaced.reset);
         assert_eq!(texts(&replaced), ["one", "two", "three"]);
     }
@@ -514,7 +474,7 @@ mod tests {
             writeln!(file, "{filler}").unwrap();
         }
         writeln!(file, "{}", user(json!("recent"))).unwrap();
-        let page = read_file(&path, None).unwrap();
+        let page = tail_file(&path, None, parse_line).unwrap();
         assert!(page.reset && page.truncated);
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.position, file.metadata().unwrap().len().to_string());

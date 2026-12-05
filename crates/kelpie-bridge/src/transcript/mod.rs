@@ -7,6 +7,7 @@
 //! | agent | record | adapter |
 //! |---|---|---|
 //! | `claude` | JSONL file, appended | [`claude`] |
+//! | `codex` | JSONL file, appended | [`codex`] |
 //! | `pi` | JSONL file holding a tree of entries (branches) | [`pi`] |
 //! | `opencode` | SQLite, rows updated in place | [`opencode`] |
 //! | `hermes` | SQLite | [`hermes`] |
@@ -19,7 +20,8 @@
 //! understand rather than fail.
 
 use std::{
-    fs, io,
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -33,6 +35,7 @@ use serde_json::Value;
 use crate::config::TranscriptsConfig;
 
 pub mod claude;
+pub mod codex;
 pub mod hermes;
 pub mod opencode;
 pub mod pi;
@@ -58,6 +61,8 @@ const SUMMARY_FIELDS: &[&str] = &[
 pub struct TranscriptPolicy {
     /// Claude Code's configuration directory (`~/.claude`).
     claude_dir: Option<PathBuf>,
+    /// Codex's home (`~/.codex`).
+    codex_dir: Option<PathBuf>,
     /// pi's agent directory (`~/.pi/agent`).
     pi_dir: Option<PathBuf>,
     /// opencode's database (`~/.local/share/opencode/opencode.db`).
@@ -71,6 +76,7 @@ impl TranscriptPolicy {
     pub fn standard() -> Self {
         Self {
             claude_dir: claude::default_dir(),
+            codex_dir: codex::default_dir(),
             pi_dir: pi::default_dir(),
             opencode_db: opencode::default_db(),
             hermes_dir: hermes::default_dir(),
@@ -96,6 +102,12 @@ impl TranscriptPolicy {
         self
     }
 
+    /// Codex's sessions read from `dir` instead of `~/.codex`.
+    pub fn with_codex_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.codex_dir = Some(dir.into());
+        self
+    }
+
     /// pi's sessions read from `dir` instead of `~/.pi/agent`.
     pub fn with_pi_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.pi_dir = Some(dir.into());
@@ -116,6 +128,7 @@ impl TranscriptPolicy {
 
     pub fn enabled(&self) -> bool {
         self.claude_dir.is_some()
+            || self.codex_dir.is_some()
             || self.pi_dir.is_some()
             || self.opencode_db.is_some()
             || self.hermes_dir.is_some()
@@ -208,6 +221,11 @@ pub(crate) async fn read(
         "claude" => {
             let dir = policy.claude_dir.as_deref().ok_or_else(unsupported)?;
             (claude::locate(herdr, dir, &pane).await?, claude::read)
+        }
+        "codex" => {
+            let dir = policy.codex_dir.clone().ok_or_else(unsupported)?;
+            let located = blocking(move || codex::locate(&dir, &pane)).await?;
+            (located, codex::read)
         }
         "pi" => {
             let dir = policy.pi_dir.clone().ok_or_else(unsupported)?;
@@ -312,6 +330,58 @@ fn open_database(path: &Path) -> Result<rusqlite::Connection, TranscriptError> {
     )?;
     db.busy_timeout(std::time::Duration::from_secs(2))?;
     Ok(db)
+}
+
+/// How far back the first read of a long appended file goes. Much of such a file is bookkeeping,
+/// so this is far more bytes than the items it yields.
+const MAX_INITIAL_BYTES: u64 = 16 * 1024 * 1024;
+/// Most bytes parsed per request; the rest comes with the next one.
+const MAX_READ_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Parses the complete lines of the appended file `path` from `position` (a byte offset) or,
+/// without a usable one, its last [`MAX_INITIAL_BYTES`]. `parse` gets a line and its offset, and
+/// appends the items it holds.
+fn tail_file(
+    path: &Path,
+    position: Option<&str>,
+    parse: fn(&[u8], u64, &mut Vec<TranscriptItem>),
+) -> io::Result<Page> {
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    // An offset past the end means the file was replaced: start over.
+    let from = position
+        .and_then(|p| p.parse::<u64>().ok())
+        .filter(|offset| *offset <= len);
+    let reset = from.is_none();
+    let mut start = from.unwrap_or_else(|| len.saturating_sub(MAX_INITIAL_BYTES));
+    let truncated = reset && start > 0;
+    file.seek(SeekFrom::Start(start))?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    if truncated {
+        // Most likely the middle of a line: drop the rest of it.
+        start += reader.read_until(b'\n', &mut line)? as u64;
+    }
+    let mut items = Vec::new();
+    let mut end = start;
+    while end - start < MAX_READ_BYTES {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line)? as u64;
+        // A line without its newline is still being written.
+        if line.last() != Some(&b'\n') {
+            break;
+        }
+        parse(&line, end, &mut items);
+        end += read;
+    }
+    Ok(Page {
+        items,
+        position: end.to_string(),
+        reset,
+        truncated,
+        branches: Vec::new(),
+        live: true,
+    })
 }
 
 /// `text` cut to at most `max` bytes at a character boundary, with an ellipsis when cut.
