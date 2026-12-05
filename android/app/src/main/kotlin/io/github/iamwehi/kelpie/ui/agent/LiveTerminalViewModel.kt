@@ -6,6 +6,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.iamwehi.kelpie.core.KelpieException
@@ -16,11 +18,15 @@ import io.github.iamwehi.kelpie.core.TerminalListener
 import io.github.iamwehi.kelpie.core.TerminalSession
 import io.github.iamwehi.kelpie.core.terminalMods
 import io.github.iamwehi.kelpie.data.HostsRepository
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** Where the live terminal is. */
 sealed interface TerminalPhase {
-    data object Connecting : TerminalPhase
+    /** Opening; [again] after the connection was lost (the last screen stays shown). */
+    data class Connecting(val again: Boolean = false) : TerminalPhase
     data object Open : TerminalPhase
     /** Ended: the program exited ([exitCode]), the connection failed ([error]), or neither. */
     data class Ended(val exitCode: Int?, val error: String?) : TerminalPhase
@@ -32,6 +38,10 @@ data class TerminalCursor(val x: Int?, val y: Int?, val visible: Boolean, val st
 /**
  * A pane's live terminal: emulated in kelpie-core (libghostty-vt), drawn here from the rows it
  * reports. The grid is replaced row by row on the main thread; [frame] changes with every update.
+ *
+ * A lost connection (the app went to the background, the network dropped) is reopened on its
+ * own, with backoff and only while the app is in the foreground. A program that exited, or a
+ * bridge that refused, is left ended until the user asks again.
  */
 class LiveTerminalViewModel(
     private val repository: HostsRepository,
@@ -42,13 +52,16 @@ class LiveTerminalViewModel(
     private var session: TerminalSession? = null
     private var opening = false
     private var size: TerminalSize? = null
+    private var attempts = 0
+    private var retry: Job? = null
+    private val appState = ProcessLifecycleOwner.get().lifecycle.currentStateFlow
 
     /** Rows of cells, top first; replaced (never mutated) when a row changes. */
     var grid: Array<List<TerminalCellRecord>> = emptyArray()
         private set
     var frame by mutableIntStateOf(0)
         private set
-    var phase by mutableStateOf<TerminalPhase>(TerminalPhase.Connecting)
+    var phase by mutableStateOf<TerminalPhase>(TerminalPhase.Connecting())
         private set
     var cursor by mutableStateOf(TerminalCursor(null, null, visible = false, style = 1, color = null))
         private set
@@ -67,8 +80,11 @@ class LiveTerminalViewModel(
 
         override fun onClosed(exitCode: Int?, error: String?) {
             main.post {
+                session?.close()
                 session = null
-                phase = TerminalPhase.Ended(exitCode, error)
+                // An exit code means the program ended (or herdr refused the attach): not a
+                // connection to restore.
+                if (exitCode == null && error != null) lost(error) else phase = TerminalPhase.Ended(exitCode, error)
             }
         }
     }
@@ -80,7 +96,7 @@ class LiveTerminalViewModel(
         val open = session
         if (open != null) {
             open.resize(next.cols.toUShort(), next.rows.toUShort(), next.cellWidthPx.toUInt(), next.cellHeightPx.toUInt())
-        } else if (phase == TerminalPhase.Connecting) {
+        } else if (phase is TerminalPhase.Connecting && retry == null) {
             connect()
         }
     }
@@ -88,8 +104,28 @@ class LiveTerminalViewModel(
     /** Opens the terminal again after it ended. */
     fun reconnect() {
         if (session != null || opening) return
-        phase = TerminalPhase.Connecting
+        retry?.cancel()
+        retry = null
+        attempts = 0
+        phase = TerminalPhase.Connecting(again = grid.isNotEmpty())
         connect()
+    }
+
+    /** The connection failed or dropped: try again shortly, or give up after a while. */
+    private fun lost(error: String) {
+        if (attempts >= MAX_ATTEMPTS) {
+            phase = TerminalPhase.Ended(null, error)
+            return
+        }
+        phase = TerminalPhase.Connecting(again = true)
+        retry?.cancel()
+        retry = viewModelScope.launch {
+            appState.first { it.isAtLeast(Lifecycle.State.STARTED) }
+            delay((500L shl attempts).coerceAtMost(8_000L))
+            attempts++
+            retry = null
+            connect()
+        }
     }
 
     private fun connect() {
@@ -100,12 +136,17 @@ class LiveTerminalViewModel(
             try {
                 val opened = repository.openTerminal(hostId, paneId, size.cols, size.rows, listener)
                 session = opened
+                attempts = 0
                 phase = TerminalPhase.Open
                 // The size may have changed while it was opening; the cell size is sent now.
                 val now = this@LiveTerminalViewModel.size ?: size
                 opened.resize(now.cols.toUShort(), now.rows.toUShort(), now.cellWidthPx.toUInt(), now.cellHeightPx.toUInt())
-            } catch (e: KelpieException) {
+            } catch (e: KelpieException.Refused) {
+                opening = false
                 phase = TerminalPhase.Ended(null, e.message ?: e.toString())
+            } catch (e: KelpieException) {
+                opening = false
+                lost(e.message ?: e.toString())
             } finally {
                 opening = false
             }
@@ -166,6 +207,11 @@ class LiveTerminalViewModel(
     }
 
     fun scrollToBottom() = session?.scrollToBottom()
+
+    private companion object {
+        /** About 25 s of tries (0.5 s doubling to 8 s) before showing the Reconnect button. */
+        const val MAX_ATTEMPTS = 6
+    }
 
     override fun onCleared() {
         session?.let {

@@ -26,6 +26,26 @@ val zigPath: String = System.getenv("ZIG")
 val androidAbis = listOf("arm64-v8a", "x86_64")
 val minSdkLevel = 29
 
+/** Set by the release workflow from the git tag; the defaults keep local builds working. */
+val kelpieVersionName: String = providers.gradleProperty("kelpieVersionName").orNull ?: "0.1.0"
+val kelpieVersionCode: Int = providers.gradleProperty("kelpieVersionCode").orNull?.toIntOrNull() ?: 1
+
+/**
+ * Release signing: set when `KELPIE_KEYSTORE_FILE` and its companions are in the environment
+ * (the release workflow does this from repository secrets). Without them release builds are
+ * unsigned, as before.
+ */
+val releaseKeystore: File? = System.getenv("KELPIE_KEYSTORE_FILE")?.let(::file)
+val releaseKeystorePassword: String? = System.getenv("KELPIE_KEYSTORE_PASSWORD")
+val releaseKeyAlias: String? = System.getenv("KELPIE_KEY_ALIAS")
+val releaseKeyPassword: String? = System.getenv("KELPIE_KEY_PASSWORD")
+if (releaseKeystore != null) {
+    require(releaseKeystore.isFile) { "KELPIE_KEYSTORE_FILE is not a file: $releaseKeystore" }
+    require(releaseKeystorePassword != null) { "KELPIE_KEYSTORE_PASSWORD is not set" }
+    require(releaseKeyAlias != null) { "KELPIE_KEY_ALIAS is not set" }
+    require(releaseKeyPassword != null) { "KELPIE_KEY_PASSWORD is not set" }
+}
+
 android {
     namespace = "io.github.iamwehi.kelpie"
     compileSdk = 37
@@ -37,9 +57,20 @@ android {
         applicationId = "io.github.iamwehi.kelpie"
         minSdk = minSdkLevel
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = kelpieVersionCode
+        versionName = kelpieVersionName
         ndk { abiFilters += androidAbis }
+    }
+
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -47,6 +78,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 

@@ -1,7 +1,9 @@
 package io.github.iamwehi.kelpie.ui.agent
 
+import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -28,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +53,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -71,6 +75,7 @@ import io.github.iamwehi.kelpie.R
 import io.github.iamwehi.kelpie.core.CellWidthRecord
 import io.github.iamwehi.kelpie.core.TerminalCellRecord
 import io.github.iamwehi.kelpie.core.TerminalKey
+import kotlinx.coroutines.launch
 import kotlin.math.floor
 
 // Cell style bits (kelpie-core `TerminalCellRecord.flags`).
@@ -121,6 +126,18 @@ fun LiveTerminal(
         }
     }
 
+    var selection by remember { mutableStateOf<GridSelection?>(null) }
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    fun cellAt(offset: Offset): GridPos {
+        val rows = vm.grid.size.coerceAtLeast(1)
+        val cols = (vm.grid.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1)
+        return GridPos(
+            col = (offset.x / cellWidth).toInt().coerceIn(0, cols - 1),
+            row = (offset.y / cellHeight).toInt().coerceIn(0, rows - 1),
+        )
+    }
+
     Box(modifier.onSizeChanged { viewSize = it }) {
         TerminalInput(vm, focus)
         Canvas(
@@ -128,8 +145,12 @@ fun LiveTerminal(
                 .fillMaxSize()
                 .pointerInput(Unit) {
                     detectTapGestures {
-                        focus.requestFocus()
-                        keyboard?.show()
+                        if (selection != null) {
+                            selection = null
+                        } else {
+                            focus.requestFocus()
+                            keyboard?.show()
+                        }
                     }
                 }
                 .pointerInput(cellHeight) {
@@ -143,23 +164,147 @@ fun LiveTerminal(
                             vm.scroll(-rows)
                         }
                     }
+                }
+                // Last, so it sees a held finger's moves before scrolling does.
+                .pointerInput(cellWidth, cellHeight) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { offset ->
+                            val (start, end) = wordAt(vm.grid, cellAt(offset))
+                            selection = GridSelection(start, end)
+                        },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            selection = selection?.copy(focus = cellAt(change.position))
+                        },
+                    )
                 },
         ) {
             vm.frame // redraw on every update
             drawGrid(vm, measurer, base, cellWidth, cellHeight, foreground, background)
+            selection?.let { drawSelection(it, vm.grid, cellWidth, cellHeight, foreground) }
+        }
+        selection?.let { sel ->
+            SelectionBar(
+                onCopy = {
+                    val text = selectedText(vm.grid, sel)
+                    selection = null
+                    scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("terminal", text))) }
+                },
+                onCancel = { selection = null },
+                // Away from the selected text.
+                modifier = Modifier.align(
+                    if (sel.start.row < vm.grid.size / 2) Alignment.BottomCenter else Alignment.TopCenter,
+                ),
+            )
         }
         when (val phase = vm.phase) {
-            TerminalPhase.Connecting -> Text(
-                stringResource(R.string.terminal_connecting),
-                color = foreground,
-                modifier = Modifier.align(Alignment.Center),
-            )
+            is TerminalPhase.Connecting -> if (phase.again) {
+                Surface(
+                    shape = MaterialTheme.shapes.extraLarge,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.terminal_reconnecting),
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            } else {
+                Text(
+                    stringResource(R.string.terminal_connecting),
+                    color = foreground,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
             is TerminalPhase.Ended -> EndedNotice(phase, vm::reconnect, Modifier.align(Alignment.Center))
             TerminalPhase.Open -> Unit
         }
         if (vm.scrolledBack) {
             TextButton(onClick = vm::scrollToBottom, modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)) {
                 Text(stringResource(R.string.terminal_scrolled_back))
+            }
+        }
+    }
+}
+
+/** A cell of the grid. */
+private data class GridPos(val col: Int, val row: Int) : Comparable<GridPos> {
+    override fun compareTo(other: GridPos) = compareValuesBy(this, other, GridPos::row, GridPos::col)
+}
+
+/** Selected cells, from where the press began ([anchor]) to where the finger is ([focus]). */
+private data class GridSelection(val anchor: GridPos, val focus: GridPos) {
+    val start get() = minOf(anchor, focus)
+    val end get() = maxOf(anchor, focus)
+
+    /** Columns selected on [row] (end inclusive), or null; a row in the middle is selected whole. */
+    fun columns(row: Int, width: Int): IntRange? = when {
+        row < start.row || row > end.row -> null
+        else -> (if (row == start.row) start.col else 0)..(if (row == end.row) end.col else width - 1)
+    }
+}
+
+/** The run of non-blank cells around [pos] (just [pos] on a blank). */
+private fun wordAt(grid: Array<List<TerminalCellRecord>>, pos: GridPos): Pair<GridPos, GridPos> {
+    val cells = grid.getOrNull(pos.row) ?: return pos to pos
+    fun blank(col: Int) = cells.getOrNull(col)?.text.let { it.isNullOrBlank() } &&
+        cells.getOrNull(col)?.width != CellWidthRecord.SPACER
+    if (blank(pos.col)) return pos to pos
+    var from = pos.col
+    while (from > 0 && !blank(from - 1)) from--
+    var to = pos.col
+    while (to < cells.size - 1 && !blank(to + 1)) to++
+    return GridPos(from, pos.row) to GridPos(to, pos.row)
+}
+
+/** The selected text: rows joined by newlines, trailing blanks dropped from each. */
+private fun selectedText(grid: Array<List<TerminalCellRecord>>, selection: GridSelection): String =
+    (selection.start.row..selection.end.row).joinToString("\n") { row ->
+        val cells = grid.getOrNull(row).orEmpty()
+        val columns = selection.columns(row, cells.size) ?: IntRange.EMPTY
+        buildString {
+            for (col in columns) {
+                val cell = cells.getOrNull(col) ?: break
+                if (cell.width == CellWidthRecord.SPACER) continue
+                append(cell.text.ifEmpty { " " })
+            }
+        }.trimEnd()
+    }
+
+private fun DrawScope.drawSelection(
+    selection: GridSelection,
+    grid: Array<List<TerminalCellRecord>>,
+    cellWidth: Float,
+    cellHeight: Float,
+    foreground: Color,
+) {
+    val tint = foreground.copy(alpha = 0.35f)
+    for (row in selection.start.row..selection.end.row) {
+        val width = grid.getOrNull(row)?.size ?: continue
+        val columns = selection.columns(row, width) ?: continue
+        drawRect(
+            tint,
+            Offset(columns.first * cellWidth, row * cellHeight),
+            Size((columns.last - columns.first + 1) * cellWidth, cellHeight),
+        )
+    }
+}
+
+@Composable
+private fun SelectionBar(onCopy: () -> Unit, onCancel: () -> Unit, modifier: Modifier) {
+    Surface(
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shadowElevation = 2.dp,
+        modifier = modifier.padding(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onCopy, modifier = Modifier.padding(start = 4.dp)) {
+                Text(stringResource(R.string.terminal_copy))
+            }
+            TextButton(onClick = onCancel, modifier = Modifier.padding(end = 4.dp)) {
+                Text(stringResource(R.string.terminal_cancel_selection))
             }
         }
     }

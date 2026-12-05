@@ -184,6 +184,9 @@
 
     <string name="loading_output">Loading…</string>
     <string name="terminal_connecting">Connecting to the terminal…</string>
+    <string name="terminal_copy">Copy</string>
+    <string name="terminal_cancel_selection">Cancel</string>
+    <string name="terminal_reconnecting">Reconnecting…</string>
     <string name="terminal_ended">The terminal ended.</string>
     <string name="terminal_ended_code">The terminal ended (exit %1$d).</string>
     <string name="terminal_failed">The terminal disconnected: %1$s</string>

@@ -1,0 +1,10 @@
+target/
+fuzz/
+android/
+third_party/
+.git/
+.github/
+docs/
+tools/
+assets/
+*.log

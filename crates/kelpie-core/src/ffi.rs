@@ -30,6 +30,10 @@ pub enum KelpieError {
     /// The request to the bridge failed.
     #[error("{0}")]
     Request(String),
+    /// The bridge turned the request down (a 4xx answer: unknown pane, feature off, too many
+    /// open); asking again will not help.
+    #[error("{0}")]
+    Refused(String),
 }
 
 impl From<hosts::HostError> for KelpieError {
@@ -37,7 +41,17 @@ impl From<hosts::HostError> for KelpieError {
         match e {
             hosts::HostError::UnknownHost(_) => Self::UnknownHost(e.to_string()),
             hosts::HostError::Client(e) | hosts::HostError::Upload(UploadError::Client(e)) => {
-                Self::Request(client_message(e))
+                if matches!(
+                    e,
+                    ClientError::Status {
+                        status: 400..=499,
+                        ..
+                    }
+                ) {
+                    Self::Refused(client_message(e))
+                } else {
+                    Self::Request(client_message(e))
+                }
             }
             hosts::HostError::Upload(e) => Self::Request(e.to_string()),
         }
