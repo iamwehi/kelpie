@@ -6,6 +6,7 @@ pub mod hosts;
 pub mod sse;
 pub mod ssh;
 pub mod transport;
+pub mod upload;
 
 pub use client::{BridgeClient, ClientError, EventStream, ReceivedEvent};
 

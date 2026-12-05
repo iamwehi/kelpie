@@ -67,9 +67,9 @@ agents = ["claude", "codex"]    # default: every agent herdr can start
 ```
 
 The paperclip next to the reply field sends an image or file to the host and puts its path there
-into your reply, for the agent to read. Files go to a private temporary directory
-(`kelpie-uploads-<uid>` under `$TMPDIR` or `/tmp`), are removed after a week, and are limited to
-25 MiB:
+into your reply, for the agent to read. Files travel in 1 MiB chunks, resuming where they stopped
+if the connection drops, and go to a private temporary directory (`kelpie-uploads-<uid>` under
+`$TMPDIR` or `/tmp`), where they are removed after a week. The size limit is set per host:
 
 ```toml
 [uploads]
