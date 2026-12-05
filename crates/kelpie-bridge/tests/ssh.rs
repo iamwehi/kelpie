@@ -218,6 +218,7 @@ impl Bridge {
             uploads: Default::default(),
             transcripts: Default::default(),
             terminal: Default::default(),
+            revoked_file: None,
             push: Default::default(),
         };
         let shutdown = CancellationToken::new();

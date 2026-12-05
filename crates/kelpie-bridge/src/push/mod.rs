@@ -13,7 +13,6 @@ pub(crate) mod webpush;
 use std::{
     collections::BTreeMap,
     io,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -140,6 +139,29 @@ pub(crate) enum PushError {
     Io(#[from] io::Error),
 }
 
+/// The devices registered for notifications in the push state file `path`, with when each last
+/// registered (Unix ms); none when there is no file. For `kelpie-bridge devices list`.
+pub fn registered_devices(path: &Path) -> io::Result<BTreeMap<String, u64>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str::<Saved>(&text)
+            .map(|saved| {
+                saved
+                    .devices
+                    .into_iter()
+                    .map(|(id, d)| (id, d.updated_ms))
+                    .collect()
+            })
+            .map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}: {e}", path.display()),
+                )
+            }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e),
+    }
+}
+
 /// What `push.json` holds.
 #[derive(Debug, Serialize, Deserialize)]
 struct Saved {
@@ -202,7 +224,7 @@ impl Push {
                     vapid_key: Vapid::generate().to_text().to_string(),
                     devices: BTreeMap::new(),
                 };
-                write_private(
+                crate::files::write_private(
                     &file,
                     &serde_json::to_vec_pretty(&saved).expect("serializes"),
                 )?;
@@ -240,7 +262,7 @@ impl Push {
         };
         let bytes = serde_json::to_vec_pretty(&saved).expect("serializes");
         let file = self.file.clone();
-        tokio::task::spawn_blocking(move || write_private(&file, &bytes))
+        tokio::task::spawn_blocking(move || crate::files::write_private(&file, &bytes))
             .await
             .map_err(io::Error::other)??;
         Ok(())
@@ -284,6 +306,16 @@ impl Push {
         }
         tracing::info!(device, "push subscription removed");
         self.save(&devices).await
+    }
+
+    /// Stops notifying `device` (revoked); returns whether it was registered.
+    pub(crate) async fn remove_revoked(&self, device: &str) -> Result<bool, PushError> {
+        let mut devices = self.devices.lock().await;
+        if devices.remove(device).is_none() {
+            return Ok(false);
+        }
+        self.save(&devices).await?;
+        Ok(true)
     }
 
     /// Sends a test notice to `device` (one attempt), reporting the push service's refusal.
@@ -481,26 +513,10 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// Writes `bytes` to `path` atomically, readable by the owner only.
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    let dir = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let tmp = path.with_extension("json.tmp");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, path)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     fn subscription(endpoint: &str) -> PushSubscription {

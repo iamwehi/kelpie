@@ -469,6 +469,12 @@ impl Config {
         config_path.with_file_name("push.json")
     }
 
+    /// Where `kelpie-bridge devices revoke` records revoked devices: next to the configuration
+    /// file.
+    pub fn revoked_path(config_path: &Path) -> PathBuf {
+        config_path.with_file_name("revoked.json")
+    }
+
     pub fn socket_path(&self) -> Result<PathBuf, ConfigError> {
         match &self.api.socket {
             Some(path) => Ok(path.clone()),

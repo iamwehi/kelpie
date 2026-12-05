@@ -170,6 +170,7 @@ async fn devices_get_encrypted_notices_that_follow_agents() {
         uploads: Default::default(),
         transcripts: Default::default(),
         terminal: Default::default(),
+        revoked_file: None,
         push: PushPolicy::in_file(dir.path().join("push.json"))
             .with_http(true)
             .with_debounce(DEBOUNCE)
@@ -336,6 +337,7 @@ async fn push_off_is_reported() {
         uploads: Default::default(),
         transcripts: Default::default(),
         terminal: Default::default(),
+        revoked_file: None,
         push: Default::default(),
     };
     let shutdown = CancellationToken::new();
@@ -425,6 +427,7 @@ async fn host_manager_registers_the_subscription_on_connect() {
         uploads: Default::default(),
         transcripts: Default::default(),
         terminal: Default::default(),
+        revoked_file: None,
         push: PushPolicy::in_file(&state_file)
             .with_http(true)
             .with_retries(vec![]),

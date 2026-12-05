@@ -55,6 +55,7 @@ async fn start(terminal: TerminalPolicy) -> Env {
         uploads: Default::default(),
         transcripts: Default::default(),
         terminal,
+        revoked_file: None,
         push: Default::default(),
     };
     let shutdown = CancellationToken::new();

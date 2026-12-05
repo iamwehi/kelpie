@@ -75,6 +75,7 @@ async fn live_status_changes_from_real_herdr() {
         uploads: Default::default(),
         transcripts: Default::default(),
         terminal: Default::default(),
+        revoked_file: None,
         push: Default::default(),
     };
     let bridge = tokio::spawn(kelpie_bridge::run(options, shutdown.clone()));
@@ -190,6 +191,7 @@ async fn terminal_attaches_to_a_real_herdr_pane() {
         sessions: Default::default(),
         uploads: Default::default(),
         transcripts: Default::default(),
+        revoked_file: None,
         // The real `herdr terminal attach`, without --takeover, finding the server through
         // HERDR_SOCKET_PATH.
         terminal: TerminalPolicy::from_config(

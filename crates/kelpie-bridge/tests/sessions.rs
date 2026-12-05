@@ -51,6 +51,7 @@ async fn start(policy: SessionPolicy) -> Env {
             uploads: Default::default(),
             transcripts: Default::default(),
             terminal: Default::default(),
+            revoked_file: None,
             push: Default::default(),
         },
         shutdown.clone(),

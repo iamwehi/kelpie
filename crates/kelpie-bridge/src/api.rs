@@ -6,11 +6,12 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{
-        DefaultBodyLimit, Path, Query, State, WebSocketUpgrade,
+        DefaultBodyLimit, Path, Query, Request, State, WebSocketUpgrade,
         rejection::{BytesRejection, JsonRejection},
         ws::rejection::WebSocketUpgradeRejection,
     },
     http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
     response::{
         IntoResponse, Response,
         sse::{self, KeepAlive, Sse},
@@ -32,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     push::{Push, PushError},
+    revocation::Revocations,
     sessions::{self, SessionError, SessionPolicy},
     state::Store,
     terminal::{self, TerminalError, TerminalPolicy},
@@ -57,6 +59,8 @@ pub(crate) struct AppState {
     pub(crate) terminal: Arc<TerminalPolicy>,
     /// Push notifications; `None` when off.
     pub(crate) push: Option<Arc<Push>>,
+    /// Devices whose requests are refused.
+    pub(crate) revocations: Arc<Revocations>,
     /// Cancelled at shutdown; ends open event streams so graceful shutdown can complete.
     pub(crate) shutdown: CancellationToken,
 }
@@ -97,7 +101,23 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route("/v1/push/test", post(push_test))
         .fallback(not_found)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            refuse_revoked,
+        ))
         .with_state(state)
+}
+
+/// Refuses every request from a revoked device (`kelpie-bridge devices revoke`).
+async fn refuse_revoked(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    if state.revocations.is_revoked(device_of(request.headers())) {
+        return ApiError::new(
+            StatusCode::FORBIDDEN,
+            "this device was removed from this host; pair it again to use it",
+        )
+        .into_response();
+    }
+    next.run(request).await
 }
 
 /// An RFC 9457 problem response.
@@ -294,7 +314,12 @@ async fn events(
         }
         Some((Ok(event), sub))
     })
-    .take_until(state.shutdown.cancelled_owned());
+    .take_until(
+        state
+            .revocations
+            .guard(device_of(&headers), &state.shutdown)
+            .cancelled_owned(),
+    );
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }
 
@@ -365,6 +390,7 @@ struct TerminalQuery {
 /// [`terminal`]).
 async fn pane_terminal(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(pane_id): Path<String>,
     query: Result<Query<TerminalQuery>, axum::extract::rejection::QueryRejection>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
@@ -379,7 +405,10 @@ async fn pane_terminal(
         query.rows,
     )
     .await?;
-    let shutdown = state.shutdown.clone();
+    // Ends with the bridge, or when the device is revoked.
+    let shutdown = state
+        .revocations
+        .guard(device_of(&headers), &state.shutdown);
     Ok(upgrade
         .max_message_size(MAX_TERMINAL_MESSAGE)
         .max_frame_size(MAX_TERMINAL_MESSAGE)

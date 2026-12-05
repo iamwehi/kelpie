@@ -7,6 +7,7 @@ use kelpie_bridge::{
     BridgeOptions, config,
     devices::{self, Authorized},
     pair::{self, PairError, PairOptions},
+    push, revocation,
 };
 use kelpie_core::ssh::{DevicePublicKey, HopSpec};
 use tokio_util::sync::CancellationToken;
@@ -63,6 +64,20 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum DevicesCommand {
+    /// Show the paired devices, and whether each gets notifications.
+    List {
+        /// File the keys are in (default: ~/.ssh/authorized_keys).
+        #[arg(long)]
+        authorized_keys: Option<PathBuf>,
+    },
+    /// Remove a device (a lost phone): its key, its notifications, its open connections.
+    Revoke {
+        /// Its name, fingerprint (`SHA256:…`) or device id, as `devices list` shows them.
+        device: String,
+        /// File the keys are in (default: ~/.ssh/authorized_keys).
+        #[arg(long)]
+        authorized_keys: Option<PathBuf>,
+    },
     /// Allow a device key to reach the bridge (forwarding only: no shell, no commands).
     Authorize {
         /// The key as the app shows it: `ssh-ed25519 AAAA… name`.
@@ -135,26 +150,111 @@ fn real_main(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     .collect::<Result<_, _>>()?,
             };
             let authorized_keys = authorized_keys_path(authorized_keys)?;
-            run_pair(&options, &authorized_keys)
+            run_pair(&options, &authorized_keys, &config_path)
         }
-        Command::Devices {
-            command:
-                DevicesCommand::Authorize {
-                    key,
-                    authorized_keys,
-                },
-        } => {
-            let key = DevicePublicKey::parse(&key.join(" "))?;
-            let path = authorized_keys_path(authorized_keys)?;
-            report_authorized(&path, &key, devices::authorize(&path, &key)?);
-            Ok(())
+        Command::Devices { command } => match command {
+            DevicesCommand::Authorize {
+                key,
+                authorized_keys,
+            } => {
+                let key = DevicePublicKey::parse(&key.join(" "))?;
+                let path = authorized_keys_path(authorized_keys)?;
+                authorize(&path, &key, &config_path)
+            }
+            DevicesCommand::List { authorized_keys } => {
+                list_devices(&authorized_keys_path(authorized_keys)?, &config_path)
+            }
+            DevicesCommand::Revoke {
+                device,
+                authorized_keys,
+            } => revoke_device(
+                &authorized_keys_path(authorized_keys)?,
+                &config_path,
+                &device,
+            ),
+        },
+    }
+}
+
+/// Authorizes `key` and lifts an earlier revocation of it.
+fn authorize(
+    path: &std::path::Path,
+    key: &DevicePublicKey,
+    config_path: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    report_authorized(path, key, devices::authorize(path, key)?);
+    if revocation::lift(&config::Config::revoked_path(config_path), &key.fingerprint)? {
+        println!("It had been revoked; the bridge accepts it again.");
+    }
+    Ok(())
+}
+
+fn list_devices(
+    path: &std::path::Path,
+    config_path: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let paired = devices::list(path)?;
+    let notified = push::registered_devices(&config::Config::push_state_path(config_path))?;
+    let revoked = revocation::load(&config::Config::revoked_path(config_path))?;
+    if paired.is_empty() {
+        println!(
+            "No paired devices in {}. Pair one with: kelpie-bridge pair",
+            path.display()
+        );
+    } else {
+        println!("Paired devices ({}):", path.display());
+        let width = paired.iter().map(|d| d.name.len()).max().unwrap_or(0);
+        for device in &paired {
+            let push = if notified.contains_key(&device.device_id) {
+                "notifications on"
+            } else {
+                "no notifications"
+            };
+            println!("  {:width$}  {}  {push}", device.name, device.fingerprint);
         }
     }
+    if !revoked.is_empty() {
+        println!("Revoked (refused if they connect):");
+        for device in revoked.values() {
+            println!("  {}  {}", device.name, device.fingerprint);
+        }
+    }
+    Ok(())
+}
+
+fn revoke_device(
+    path: &std::path::Path,
+    config_path: &std::path::Path,
+    query: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let paired = devices::list(path)?;
+    let device = devices::find(&paired, query)?;
+    // Recorded first: a running bridge refuses the device even if removing the key fails.
+    revocation::add(&config::Config::revoked_path(config_path), device)?;
+    let removed = devices::remove(path, &device.fingerprint)?;
+    println!("Revoked {} ({}):", device.name, device.fingerprint);
+    println!(
+        "  - removed its key from {} ({removed} line{})",
+        path.display(),
+        if removed == 1 { "" } else { "s" }
+    );
+    println!(
+        "  - a running bridge stops its notifications, closes its connections and refuses its \
+         requests within a few seconds"
+    );
+    println!(
+        "If it connected through jump hosts, also remove the line ending in \
+         \"{}{}\" from their ~/.ssh/authorized_keys.",
+        devices::COMMENT_PREFIX,
+        device.name
+    );
+    Ok(())
 }
 
 fn run_pair(
     options: &PairOptions,
     authorized_keys: &std::path::Path,
+    config_path: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::{BufRead, IsTerminal};
     let runtime = tokio::runtime::Runtime::new()?;
@@ -220,11 +320,7 @@ fn run_pair(
         }
         match DevicePublicKey::parse(&line) {
             Ok(key) => {
-                report_authorized(
-                    authorized_keys,
-                    &key,
-                    devices::authorize(authorized_keys, &key)?,
-                );
+                authorize(authorized_keys, &key, config_path)?;
                 if !ssh.jumps.is_empty() {
                     println!(
                         "\nAlso add this line to ~/.ssh/authorized_keys on each jump host:\n{}",

@@ -68,6 +68,7 @@ async fn start(transcripts: impl FnOnce(PathBuf) -> TranscriptPolicy) -> Env {
             uploads: Default::default(),
             transcripts: transcripts(dir.path().join("claude")),
             terminal: Default::default(),
+            revoked_file: None,
             push: Default::default(),
         },
         shutdown.clone(),

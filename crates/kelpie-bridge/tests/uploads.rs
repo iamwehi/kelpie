@@ -69,6 +69,7 @@ async fn start(uploads: impl FnOnce(&Path) -> UploadPolicy) -> Env {
             sessions: Default::default(),
             transcripts: Default::default(),
             terminal: Default::default(),
+            revoked_file: None,
             push: Default::default(),
             uploads: uploads(&dir.path().join("uploads")),
         },

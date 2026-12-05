@@ -15,6 +15,7 @@ use crate::{
     api::{self, AppState, Identity},
     config::{Config, ConfigError},
     push::{self, Push, PushPolicy},
+    revocation::{self, Revocations},
     sessions::SessionPolicy,
     state::{Store, system_clock},
     sync,
@@ -44,6 +45,8 @@ pub struct BridgeOptions {
     pub push: PushPolicy,
     /// Whether the app may attach to terminals, and how.
     pub terminal: TerminalPolicy,
+    /// Revoked devices (`revoked.json`), whose requests are refused; `None`: no revocations.
+    pub revoked_file: Option<PathBuf>,
 }
 
 /// Errors starting or running the bridge.
@@ -85,6 +88,7 @@ impl BridgeOptions {
             transcripts: TranscriptPolicy::from_config(&config.transcripts),
             push: PushPolicy::from_config(&config.push, Config::push_state_path(config_path)),
             terminal: TerminalPolicy::from_config(&config.terminal, &config.herdr),
+            revoked_file: Some(Config::revoked_path(config_path)),
         })
     }
 }
@@ -113,6 +117,12 @@ pub async fn run(options: BridgeOptions, shutdown: CancellationToken) -> Result<
             shutdown.clone(),
         ))
     });
+    let revocations = Arc::new(Revocations::new(options.revoked_file));
+    let revoker = tokio::spawn(revocation::watch(
+        revocations.clone(),
+        push.clone(),
+        shutdown.clone(),
+    ));
     let identity = Arc::new(Identity {
         host_id: options.host_id,
         host_label: options.host_label,
@@ -126,6 +136,7 @@ pub async fn run(options: BridgeOptions, shutdown: CancellationToken) -> Result<
         transcripts: Arc::new(options.transcripts),
         terminal: Arc::new(options.terminal),
         push,
+        revocations,
         shutdown: shutdown.clone(),
     });
 
@@ -134,6 +145,7 @@ pub async fn run(options: BridgeOptions, shutdown: CancellationToken) -> Result<
         .await;
     shutdown.cancel();
     let _ = sync.await;
+    let _ = revoker.await;
     if let Some(watcher) = watcher {
         let _ = watcher.await;
     }

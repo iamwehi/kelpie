@@ -30,8 +30,8 @@ class KelpieApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         val key = DeviceKeyStore(noBackupFilesDir).loadOrCreate("kelpie@${Build.MODEL}")
-        // The bridge only uses the device id to tell devices apart; the key fingerprint is stable
-        // and already public.
+        // The device id is the start of the key's fingerprint (stable and already public); the
+        // bridge relies on this rule (kelpie_proto::device_id) to revoke a device by its key.
         val deviceId = key.fingerprint.removePrefix("SHA256:").take(16)
         preferences = UiPreferences(kelpieStore)
         val scope = CoroutineScope(SupervisorJob())

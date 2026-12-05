@@ -11,8 +11,20 @@ pub mod pairing;
 /// API version served under `/v1`.
 pub const API_VERSION: u32 = 1;
 
-/// Request header carrying the client's device id.
+/// Request header carrying the client's device id (see [`device_id`]).
 pub const DEVICE_HEADER: &str = "X-Kelpie-Device";
+
+/// A device's id: the first 16 characters of its SSH key's SHA-256 fingerprint (after
+/// `SHA256:`). The app sends it in [`DEVICE_HEADER`]; the bridge links it back to the key in
+/// `authorized_keys` to revoke a device.
+pub fn device_id(fingerprint: &str) -> String {
+    fingerprint
+        .strip_prefix("SHA256:")
+        .unwrap_or(fingerprint)
+        .chars()
+        .take(16)
+        .collect()
+}
 
 /// `GET /v1/info`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
