@@ -149,7 +149,10 @@ async fn merges_hosts_into_one_inbox_most_urgent_first() {
 
     recorder
         .wait("both hosts connected", |hosts, agents| {
-            hosts.iter().all(|h| h.status == HostStatus::Connected) && agents.len() == 3
+            hosts
+                .iter()
+                .all(|h| h.status == HostStatus::Connected && h.herdr_connected && h.sessions)
+                && agents.len() == 3
         })
         .await;
     assert_eq!(

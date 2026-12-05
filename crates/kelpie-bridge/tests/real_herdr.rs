@@ -222,7 +222,13 @@ async fn terminal_attaches_to_a_real_herdr_pane() {
     read_until(&mut output, "kelpie-42").await;
     let herdr = Client::new(&socket);
     timeout(Duration::from_secs(10), async {
-        while !herdr.pane_read(&pane, None).await.unwrap().text.contains("kelpie-42") {
+        while !herdr
+            .pane_read(&pane, None)
+            .await
+            .unwrap()
+            .text
+            .contains("kelpie-42")
+        {
             sleep(Duration::from_millis(100)).await;
         }
     })
@@ -236,9 +242,20 @@ async fn terminal_attaches_to_a_real_herdr_pane() {
     // A second client on the same terminal, while the first is attached (no --takeover).
     let second = client.terminal(&pane, 100, 30).await.unwrap();
     let (mut second_input, mut second_output) = second.split();
-    second_input.write(&b"echo second-$((2*3))\r"[..]).await.unwrap();
-    let second_seen = timeout(Duration::from_secs(10), read_until_or_end(&mut second_output, "second-6")).await;
-    let first_after = timeout(Duration::from_secs(5), read_until_or_end(&mut output, "second-6")).await;
+    second_input
+        .write(&b"echo second-$((2*3))\r"[..])
+        .await
+        .unwrap();
+    let second_seen = timeout(
+        Duration::from_secs(10),
+        read_until_or_end(&mut second_output, "second-6"),
+    )
+    .await;
+    let first_after = timeout(
+        Duration::from_secs(5),
+        read_until_or_end(&mut output, "second-6"),
+    )
+    .await;
     eprintln!("second attach: {second_seen:?}");
     eprintln!("first after second: {first_after:?}");
 
@@ -248,7 +265,10 @@ async fn terminal_attaches_to_a_real_herdr_pane() {
     drop(second_input);
     drop(second_output);
     sleep(Duration::from_millis(500)).await;
-    assert!(herdr.pane_get(&pane).await.is_ok(), "detaching closed the pane");
+    assert!(
+        herdr.pane_get(&pane).await.is_ok(),
+        "detaching closed the pane"
+    );
 
     shutdown.cancel();
     bridge.await.unwrap().unwrap();
