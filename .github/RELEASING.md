@@ -39,20 +39,52 @@ release and the prerelease number (capped at `98`) otherwise.
 
 ## Android signing
 
-Release builds are signed when these repository secrets exist (Settings → Secrets and
-variables → Actions). Create the keystore once and keep it backed up: Android only accepts
-updates signed by the same key.
+The release APK carries a hybrid post-quantum signature
+([APK Signature Scheme v3.2](https://source.android.com/docs/security/features/apksigning/v3-2)),
+made with three keys:
+
+| Key | Algorithm | Signs for |
+|---|---|---|
+| K0 | RSA-4096 | Android 10–16 (v3.0 block); the root of the lineage |
+| C1 | RSA-4096 | Android 17+ (v3.2 block), together with PQC1 |
+| PQC1 | ML-DSA-65 | Android 17+ (v3.2 block), together with C1 |
+
+On Android 17 and later both C1 and PQC1 must verify, so a forged RSA signature alone is not
+enough. Older Android versions ignore the v3.2 block and check K0. The lineages (K0 → C1 and
+K0 → PQC1) give K0 no rollback capability: an update signed by K0 alone cannot replace a
+hybrid-signed install on Android 17+.
+
+The certificates and lineages are public and committed in `android/signing/`. The private keys
+exist only offline and in repository secrets. Gradle builds the release APK unsigned and the
+workflow signs it with apksigner's hybrid options, through
+[`scripts/sign-apk.sh`](../scripts/sign-apk.sh) (apksigner from build-tools 37), which also
+checks every signer against the committed certificates.
+
+### Creating the keys (once)
+
+Needs OpenSSL 3.5+ (for ML-DSA) and the Android SDK's build-tools 37.
+
+```sh
+scripts/android-signing-keys.sh ~/kelpie-signing   # any directory outside the repository
+```
+
+1. Back up the three `.pk8` files offline (for example in a password manager). Without them no
+   update can be installed over the app; anyone who has them can publish updates as Kelpie.
+2. Commit `android/signing/`.
+3. Add the keys as repository secrets (Settings → Secrets and variables → Actions), using the
+   commands the script prints:
 
 | Secret | Value |
 |---|---|
-| `ANDROID_KEYSTORE_BASE64` | `base64 < release.jks \| tr -d '\n'` |
-| `ANDROID_KEYSTORE_PASSWORD` | Keystore password |
-| `ANDROID_KEY_ALIAS` | Key alias |
-| `ANDROID_KEY_PASSWORD` | Key password |
+| `ANDROID_SIGNING_K0` | `base64 < k0.pk8` |
+| `ANDROID_SIGNING_C1` | `base64 < c1.pk8` |
+| `ANDROID_SIGNING_PQC1` | `base64 < pqc1.pk8` |
 
 Without them the workflow still succeeds, but attaches the release APK as
 `kelpie-<version>-unsigned.apk`. Android refuses to install an unsigned APK; it is there for
 reproducible builds and for builders such as F-Droid that sign from source.
+
+To sign a release APK by hand: `scripts/sign-apk.sh app-release-unsigned.apk kelpie.apk ~/kelpie-signing`.
 
 ## Container package visibility
 

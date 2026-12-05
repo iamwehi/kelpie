@@ -277,10 +277,6 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
-      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -288,38 +284,47 @@ jobs:
       - uses: ./.github/actions/setup-android
         with:
           persist-vt: "false"
-      - name: Decode release keystore
-        if: env.ANDROID_KEYSTORE_BASE64 != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-          {
-            echo "KELPIE_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore"
-            echo "KELPIE_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
-            echo "KELPIE_KEY_ALIAS=$ANDROID_KEY_ALIAS"
-            echo "KELPIE_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
-          } >> "$GITHUB_ENV"
+      # Gradle builds the release APK unsigned; it is signed below, outside the build.
       - name: Build APKs
         working-directory: android
         run: >-
           ./gradlew --no-daemon check assembleDebug assembleRelease
           -PkelpieVersionName="$VERSION"
           -PkelpieVersionCode="$VERSION_CODE"
+      # Hybrid post-quantum signature (APK Signature Scheme v3.2): K0 for Android 10-16, RSA C1 +
+      # ML-DSA-65 PQC1 for Android 17+. Certificates and lineages are in android/signing/, the
+      # private keys only in these secrets (scripts/android-signing-keys.sh).
+      - name: Sign the release APK
+        shell: bash
+        env:
+          ANDROID_SIGNING_K0: ${{ secrets.ANDROID_SIGNING_K0 }}
+          ANDROID_SIGNING_C1: ${{ secrets.ANDROID_SIGNING_C1 }}
+          ANDROID_SIGNING_PQC1: ${{ secrets.ANDROID_SIGNING_PQC1 }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          release_apk="$(find android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$release_apk"
+          if [[ -z "$ANDROID_SIGNING_K0" || -z "$ANDROID_SIGNING_C1" || -z "$ANDROID_SIGNING_PQC1" ]]; then
+            echo "::warning::The ANDROID_SIGNING_* secrets are not all set; the release APK is unsigned."
+            cp "$release_apk" "dist/kelpie-$VERSION-unsigned.apk"
+            exit 0
+          fi
+          keys="$RUNNER_TEMP/signing"
+          trap 'rm -rf "$keys"' EXIT
+          (
+            umask 077
+            mkdir "$keys"
+            printf '%s' "$ANDROID_SIGNING_K0" | base64 --decode > "$keys/k0.pk8"
+            printf '%s' "$ANDROID_SIGNING_C1" | base64 --decode > "$keys/c1.pk8"
+            printf '%s' "$ANDROID_SIGNING_PQC1" | base64 --decode > "$keys/pqc1.pk8"
+          )
+          scripts/sign-apk.sh "$release_apk" "dist/kelpie-$VERSION.apk" "$keys"
       - name: Collect APKs
         shell: bash
         run: |
           set -euo pipefail
-          suffix=""
-          if [[ -z "$ANDROID_KEYSTORE_BASE64" ]]; then
-            suffix="-unsigned"
-            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set; the release APK is unsigned."
-          fi
-          mkdir -p dist
-          release_apk="$(find android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
-          test -n "$release_apk"
-          cp "$release_apk" "dist/kelpie-$VERSION$suffix.apk"
+          # Signed with the runner's throwaway debug key: for testing, not for updating.
           cp android/app/build/outputs/apk/debug/app-debug.apk "dist/kelpie-$VERSION-debug.apk"
           ls -l dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

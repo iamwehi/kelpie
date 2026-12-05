@@ -30,21 +30,8 @@ val minSdkLevel = 29
 val kelpieVersionName: String = providers.gradleProperty("kelpieVersionName").orNull ?: "0.1.0"
 val kelpieVersionCode: Int = providers.gradleProperty("kelpieVersionCode").orNull?.toIntOrNull() ?: 1
 
-/**
- * Release signing: set when `KELPIE_KEYSTORE_FILE` and its companions are in the environment
- * (the release workflow does this from repository secrets). Without them release builds are
- * unsigned, as before.
- */
-val releaseKeystore: File? = System.getenv("KELPIE_KEYSTORE_FILE")?.let(::file)
-val releaseKeystorePassword: String? = System.getenv("KELPIE_KEYSTORE_PASSWORD")
-val releaseKeyAlias: String? = System.getenv("KELPIE_KEY_ALIAS")
-val releaseKeyPassword: String? = System.getenv("KELPIE_KEY_PASSWORD")
-if (releaseKeystore != null) {
-    require(releaseKeystore.isFile) { "KELPIE_KEYSTORE_FILE is not a file: $releaseKeystore" }
-    require(releaseKeystorePassword != null) { "KELPIE_KEYSTORE_PASSWORD is not set" }
-    require(releaseKeyAlias != null) { "KELPIE_KEY_ALIAS is not set" }
-    require(releaseKeyPassword != null) { "KELPIE_KEY_PASSWORD is not set" }
-}
+// Release APKs are built unsigned and signed afterwards, with apksigner's hybrid post-quantum
+// signing (APK Signature Scheme v3.2): see scripts/sign-apk.sh and .github/RELEASING.md.
 
 android {
     namespace = "io.github.iamwehi.kelpie"
@@ -62,23 +49,11 @@ android {
         ndk { abiFilters += androidAbis }
     }
 
-    signingConfigs {
-        if (releaseKeystore != null) {
-            create("release") {
-                storeFile = releaseKeystore
-                storePassword = releaseKeystorePassword
-                keyAlias = releaseKeyAlias
-                keyPassword = releaseKeyPassword
-            }
-        }
-    }
-
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 
