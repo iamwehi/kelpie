@@ -10,7 +10,7 @@ use axum::{
         IntoResponse, Response,
         sse::{self, KeepAlive, Sse},
     },
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use futures_util::{Stream, StreamExt};
 use kelpie_herdr::launch::StartError;
@@ -51,6 +51,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v1/info", get(info))
         .route("/v1/agents", get(agents))
         .route("/v1/events", get(events))
+        .route("/v1/panes/{id}", delete(close_pane))
         .route("/v1/panes/{id}/output", get(output))
         .route(
             "/v1/panes/{id}/input",
@@ -126,7 +127,8 @@ impl From<SessionError> for ApiError {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
             SessionError::PromptTooLong => StatusCode::PAYLOAD_TOO_LARGE,
-            SessionError::NoWorkspace => StatusCode::NOT_FOUND,
+            SessionError::NoWorkspace | SessionError::NoPane => StatusCode::NOT_FOUND,
+            SessionError::NotAnAgent => StatusCode::FORBIDDEN,
             SessionError::Start(_) => StatusCode::BAD_GATEWAY,
         };
         Self::new(status, e.to_string())
@@ -138,7 +140,7 @@ async fn not_found() -> ApiError {
 }
 
 async fn info(State(state): State<AppState>) -> Json<Info> {
-    let mut capabilities: Vec<String> = ["agents", "events", "output", "input"]
+    let mut capabilities: Vec<String> = ["agents", "events", "output", "input", "close"]
         .map(String::from)
         .into();
     if state.sessions.enabled() {
@@ -272,4 +274,13 @@ async fn start_session(
     let Json(request) = body.map_err(|e| ApiError::new(e.status(), e.body_text()))?;
     let started = sessions::start(&state.herdr, &state.sessions, request).await?;
     Ok((StatusCode::CREATED, Json(started)))
+}
+
+/// `DELETE /v1/panes/{id}`: closes an agent (its pane, tab or workspace; see [`sessions::close`]).
+async fn close_pane(
+    State(state): State<AppState>,
+    Path(pane_id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    sessions::close(&state.herdr, &pane_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

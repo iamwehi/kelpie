@@ -1,7 +1,9 @@
-//! Starting agents from the app (`GET /v1/sessions/options`, `POST /v1/sessions`).
+//! Starting agents from the app (`GET /v1/sessions/options`, `POST /v1/sessions`) and closing
+//! them (`DELETE /v1/panes/{id}`).
 //!
 //! A session is a new herdr workspace (or a new tab in an existing one) whose shell starts one of
 //! the agents herdr supports. The app can only pick from that fixed list, never a command line.
+//! Closing removes the agent's pane, and with it its tab or workspace when nothing else is there.
 
 use std::path::{Path, PathBuf};
 
@@ -75,6 +77,10 @@ pub(crate) enum SessionError {
     PromptTooLong,
     #[error("no such workspace")]
     NoWorkspace,
+    #[error("no such pane")]
+    NoPane,
+    #[error("only panes running an agent can be closed from the app")]
+    NotAnAgent,
     #[error(transparent)]
     Start(StartError),
     #[error(transparent)]
@@ -186,6 +192,50 @@ pub(crate) async fn start(
         ready,
         prompted,
     })
+}
+
+/// What closing an agent's pane removes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Closed {
+    /// Other panes share its tab.
+    Pane,
+    /// Its tab held only this pane; other tabs remain in the workspace.
+    Tab(String),
+    /// The workspace held only this pane.
+    Workspace(String),
+}
+
+/// Closes the agent in `pane_id`: its pane, or the smallest tab or workspace holding nothing
+/// else, so a session started from the app leaves nothing behind. Panes without an agent (plain
+/// shells) are refused.
+pub(crate) async fn close(herdr: &Client, pane_id: &str) -> Result<Closed, SessionError> {
+    let panes = herdr.pane_list().await?;
+    let pane = panes
+        .iter()
+        .find(|p| p.pane_id == pane_id)
+        .ok_or(SessionError::NoPane)?;
+    if pane.agent.is_none() {
+        return Err(SessionError::NotAnAgent);
+    }
+    let others = panes.iter().filter(|p| p.pane_id != pane_id);
+    let closed = if others.clone().any(|p| p.tab_id == pane.tab_id) {
+        Closed::Pane
+    } else if others.clone().any(|p| p.workspace_id == pane.workspace_id) {
+        Closed::Tab(pane.tab_id.clone())
+    } else {
+        Closed::Workspace(pane.workspace_id.clone())
+    };
+    let result = match &closed {
+        Closed::Pane => herdr.pane_close(pane_id).await,
+        Closed::Tab(tab) => herdr.tab_close(tab).await,
+        Closed::Workspace(workspace) => herdr.workspace_close(workspace).await,
+    };
+    result.map_err(|e| match e {
+        CallError::Herdr(h) if h.code.ends_with("_not_found") => SessionError::NoPane,
+        e => e.into(),
+    })?;
+    tracing::info!(pane = %pane_id, ?closed, "session closed");
+    Ok(closed)
 }
 
 async fn discard(herdr: &Client, in_existing_workspace: bool, created: &Created) {

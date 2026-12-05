@@ -56,8 +56,9 @@ shows its own key: paste it into the waiting `pair`, which adds it to `~/.ssh/au
 restricted to forwarding, so the phone can reach the bridge but never gets a shell.
 
 The app's "+" starts a new agent session on a host: a new herdr workspace (or a tab in an existing
-one) in a directory you pick, with an optional first message. To turn this off or limit the
-agents, edit the bridge's `config.toml`:
+one) in a directory you pick, with an optional first message. "Close session" in an agent's menu
+stops it and closes its pane (and its tab or workspace, if nothing else is open there). To turn
+starting sessions off or limit the agents, edit the bridge's `config.toml`:
 
 ```toml
 [sessions]

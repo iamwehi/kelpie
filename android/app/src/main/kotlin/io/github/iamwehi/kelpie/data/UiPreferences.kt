@@ -2,6 +2,7 @@ package io.github.iamwehi.kelpie.data
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -9,8 +10,26 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-/** Small UI choices worth remembering: terminal text size, and what the last session used. */
+/** Light or dark: as the device says, or fixed. */
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
+
+/** Small UI choices worth remembering: settings, terminal text size, and what the last session used. */
 class UiPreferences(private val store: DataStore<Preferences>) {
+    val themeMode: Flow<ThemeMode> = store.data.map { prefs ->
+        prefs[THEME]?.let { name -> ThemeMode.entries.firstOrNull { it.name == name } } ?: ThemeMode.SYSTEM
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        store.edit { it[THEME] = mode.name }
+    }
+
+    /** Ask before closing a session. */
+    val confirmClose: Flow<Boolean> = store.data.map { it[CONFIRM_CLOSE] ?: true }
+
+    suspend fun setConfirmClose(confirm: Boolean) {
+        store.edit { it[CONFIRM_CLOSE] = confirm }
+    }
+
     /** Terminal text size in sp. */
     val terminalFontSize: Flow<Float> = store.data.map { it[FONT_SIZE] ?: DEFAULT_FONT_SIZE }
 
@@ -36,6 +55,8 @@ class UiPreferences(private val store: DataStore<Preferences>) {
         const val MIN_FONT_SIZE = 6f
         const val MAX_FONT_SIZE = 28f
         private val FONT_SIZE = floatPreferencesKey("terminal_font_sp")
+        private val THEME = stringPreferencesKey("theme_mode")
+        private val CONFIRM_CLOSE = booleanPreferencesKey("confirm_close")
         private fun agentKey(hostId: String) = stringPreferencesKey("session_agent_$hostId")
         private fun dirKey(hostId: String) = stringPreferencesKey("session_dir_$hostId")
     }

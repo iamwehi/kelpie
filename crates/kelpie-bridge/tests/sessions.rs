@@ -230,3 +230,68 @@ async fn sessions_can_be_turned_off() {
     );
     assert_eq!(status, 403);
 }
+
+async fn wait_until_gone(env: &Env, pane_id: &str) {
+    for _ in 0..200 {
+        let agents = env.client.agents().await.unwrap().agents;
+        if !agents.iter().any(|a| a.pane_id == pane_id) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{pane_id} stayed in the inbox after closing");
+}
+
+#[tokio::test]
+async fn closing_an_agent_removes_only_what_it_occupied() {
+    let env = start(SessionPolicy::default()).await;
+    assert!(
+        env.client
+            .info()
+            .await
+            .unwrap()
+            .capabilities
+            .contains(&"close".to_owned())
+    );
+    // A shell next to the agent in w1's first tab.
+    env.herdr.add_pane("w1:p2", "w1", None, "unknown");
+
+    // A tab of its own in w1: the tab goes, the workspace stays.
+    let mut request = session(&env, "claude");
+    request.workspace_id = Some("w1".into());
+    let in_tab = env.client.start_session(&request).await.unwrap();
+    env.client.close(&in_tab.pane_id).await.unwrap();
+    assert_eq!(env.herdr.requests("tab.close").len(), 1);
+    assert!(env.herdr.requests("workspace.close").is_empty());
+    wait_until_gone(&env, &in_tab.pane_id).await;
+
+    // A workspace of its own: the workspace goes.
+    let alone = env
+        .client
+        .start_session(&session(&env, "claude"))
+        .await
+        .unwrap();
+    env.client.close(&alone.pane_id).await.unwrap();
+    assert_eq!(
+        env.herdr.requests("workspace.close")[0]["workspace_id"],
+        alone.workspace_id
+    );
+    wait_until_gone(&env, &alone.pane_id).await;
+
+    // Sharing a tab with the shell: only its pane goes.
+    env.client.close("w1:p1").await.unwrap();
+    assert_eq!(env.herdr.requests("pane.close")[0]["pane_id"], "w1:p1");
+    assert_eq!(env.herdr.requests("tab.close").len(), 1);
+    wait_until_gone(&env, "w1:p1").await;
+}
+
+#[tokio::test]
+async fn only_agents_can_be_closed() {
+    let env = start(SessionPolicy::default()).await;
+    env.herdr.add_pane("w1:p2", "w1", None, "unknown");
+    assert_eq!(problem(env.client.close("w1:p2").await.unwrap_err()).0, 403);
+    assert_eq!(problem(env.client.close("w1:p9").await.unwrap_err()).0, 404);
+    for method in ["pane.close", "tab.close", "workspace.close"] {
+        assert!(env.herdr.requests(method).is_empty(), "{method}");
+    }
+}

@@ -176,6 +176,15 @@ impl BridgeClient {
             .map(drop)
     }
 
+    /// `DELETE /v1/panes/{id}`: closes the agent in a pane, with its tab or workspace when
+    /// nothing else is in it.
+    pub async fn close(&self, pane_id: &str) -> Result<(), ClientError> {
+        let path = format!("/v1/panes/{}", encode_segment(pane_id));
+        self.send(http::Method::DELETE, &path, &[], None)
+            .await
+            .map(drop)
+    }
+
     /// `GET /v1/sessions/options`.
     pub async fn session_options(&self) -> Result<SessionOptions, ClientError> {
         self.get_json("/v1/sessions/options").await

@@ -12,6 +12,12 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -25,7 +31,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -36,24 +45,29 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.iamwehi.kelpie.R
 import io.github.iamwehi.kelpie.data.HostsRepository
+import io.github.iamwehi.kelpie.data.UiPreferences
 import io.github.iamwehi.kelpie.ui.StatusChip
 import io.github.iamwehi.kelpie.ui.theme.LocalKelpieColors
 import io.github.iamwehi.kelpie.ui.theme.MetaStyle
 import io.github.iamwehi.kelpie.ui.title
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 /**
  * One agent: its screen, quick keys and a reply field. [draft] pre-fills the reply (a first prompt
- * that could not be sent yet).
+ * that could not be sent yet). The menu closes the agent; [onClosed] runs once it is gone.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentScreen(
     repository: HostsRepository,
+    preferences: UiPreferences,
     hostId: String,
     paneId: String,
     draft: String?,
     onBack: () -> Unit,
     onFullScreen: () -> Unit,
+    onClosed: () -> Unit,
 ) {
     val vm = viewModel(key = "agent/$hostId/$paneId") { AgentViewModel(repository, hostId, paneId) }
     val state by vm.state.collectAsStateWithLifecycle()
@@ -62,6 +76,10 @@ fun AgentScreen(
     val colors = LocalKelpieColors.current
     LaunchedEffect(vm) { vm.pollOutput(intervalMs = 2_000) }
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it) } }
+    LaunchedEffect(vm) { vm.closed.collect { onClosed() } }
+    var menuOpen by remember { mutableStateOf(false) }
+    var confirming by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(state.output) { scroll.scrollTo(scroll.maxValue) }
 
     Scaffold(
@@ -91,6 +109,24 @@ fun AgentScreen(
                     IconButton(onClick = onFullScreen) {
                         Icon(painterResource(R.drawable.ic_fullscreen), contentDescription = stringResource(R.string.full_screen))
                     }
+                    if (state.canClose) {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.more))
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.close_session), color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                enabled = !state.closing,
+                                onClick = {
+                                    menuOpen = false
+                                    scope.launch {
+                                        if (preferences.confirmClose.first()) confirming = true else vm.close()
+                                    }
+                                },
+                            )
+                        }
+                    }
                 },
             )
         },
@@ -115,5 +151,20 @@ fun AgentScreen(
             }
             ReplyBar(vm, draft = draft.orEmpty())
         }
+    }
+    if (confirming) {
+        val name = state.agent?.title() ?: paneId
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text(stringResource(R.string.close_session_title, name)) },
+            text = { Text(stringResource(R.string.close_session_text)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirming = false
+                    vm.close()
+                }) { Text(stringResource(R.string.close_session), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
 }

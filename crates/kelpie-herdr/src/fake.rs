@@ -466,6 +466,15 @@ async fn handle(stream: UnixStream, state: Arc<Mutex<State>>, changed: Arc<Notif
                     reply(Err(("tab_not_found", format!("no tab {id}"))))
                 }
             }
+            "pane.close" => {
+                let id = params["pane_id"].as_str().unwrap_or_default().to_owned();
+                if st.panes.contains_key(&id) {
+                    close_panes_where(&mut st, |p| p["pane_id"] == id.as_str());
+                    reply(Ok(json!({"type": "ok"})))
+                } else {
+                    reply(Err(("pane_not_found", "no such pane".into())))
+                }
+            }
             "workspace.list" => reply(Ok(json!({"type": "workspace_list",
                 "workspaces": st.workspaces.values().collect::<Vec<_>>()}))),
             "pane.list" => reply(Ok(json!({"type": "pane_list",

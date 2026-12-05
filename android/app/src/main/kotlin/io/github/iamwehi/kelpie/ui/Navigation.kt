@@ -1,5 +1,7 @@
 package io.github.iamwehi.kelpie.ui
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -35,6 +37,7 @@ import io.github.iamwehi.kelpie.ui.pairing.AddHostScreen
 import io.github.iamwehi.kelpie.ui.pairing.PairingScreen
 import io.github.iamwehi.kelpie.ui.theme.LocalKelpieColors
 import io.github.iamwehi.kelpie.ui.session.NewSessionScreen
+import io.github.iamwehi.kelpie.ui.settings.SettingsScreen
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -42,6 +45,9 @@ data object InboxRoute : NavKey
 
 @Serializable
 data object HostsRoute : NavKey
+
+@Serializable
+data object SettingsRoute : NavKey
 
 @Serializable
 data object AddHostRoute : NavKey
@@ -81,10 +87,10 @@ fun KelpieNavigation(repository: HostsRepository, preferences: UiPreferences) {
     val listDetail = rememberListDetailSceneStrategy<NavKey>()
     val top = backStack.last()
     val suiteType = NavigationSuiteScaffoldDefaults.calculateFromAdaptiveInfo(currentWindowAdaptiveInfo())
-    // On phones the bar shows on the two lists only; on wider windows the rail stays next to the
-    // list-detail panes. The full-screen terminal hides it.
+    // On phones the bar shows on the top-level screens only; on wider windows the rail stays next
+    // to the list-detail panes. The full-screen terminal hides it.
     val showSuite = top !is TerminalRoute &&
-        (top == InboxRoute || top == HostsRoute || suiteType != NavigationSuiteType.NavigationBar)
+        (top == InboxRoute || top == HostsRoute || top == SettingsRoute || suiteType != NavigationSuiteType.NavigationBar)
     fun switchTo(route: NavKey) {
         backStack.clear()
         backStack.add(route)
@@ -100,6 +106,12 @@ fun KelpieNavigation(repository: HostsRepository, preferences: UiPreferences) {
 
     NavigationSuiteScaffold(
         navigationSuiteItems = {
+            item(
+                selected = backStack.first() == HostsRoute,
+                onClick = { switchTo(HostsRoute) },
+                icon = { Icon(painterResource(R.drawable.ic_computer), contentDescription = null) },
+                label = { Text(stringResource(R.string.hosts)) },
+            )
             item(
                 selected = backStack.first() == InboxRoute,
                 onClick = { switchTo(InboxRoute) },
@@ -117,10 +129,10 @@ fun KelpieNavigation(repository: HostsRepository, preferences: UiPreferences) {
                 label = { Text(stringResource(R.string.inbox)) },
             )
             item(
-                selected = backStack.first() == HostsRoute,
-                onClick = { switchTo(HostsRoute) },
-                icon = { Icon(painterResource(R.drawable.ic_computer), contentDescription = null) },
-                label = { Text(stringResource(R.string.hosts)) },
+                selected = backStack.first() == SettingsRoute,
+                onClick = { switchTo(SettingsRoute) },
+                icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                label = { Text(stringResource(R.string.settings)) },
             )
         },
         layoutType = if (showSuite) suiteType else NavigationSuiteType.None,
@@ -151,11 +163,13 @@ fun KelpieNavigation(repository: HostsRepository, preferences: UiPreferences) {
                 entry<AgentRoute>(metadata = ListDetailSceneStrategy.detailPane(INBOX_SCENE)) { route ->
                     AgentScreen(
                         repository,
+                        preferences,
                         route.hostId,
                         route.paneId,
                         draft = route.draft,
                         onBack = ::back,
                         onFullScreen = { backStack.add(TerminalRoute(route.hostId, route.paneId)) },
+                        onClosed = { backStack.remove(route) },
                     )
                 }
                 entry<NewSessionRoute>(metadata = ListDetailSceneStrategy.detailPane(INBOX_SCENE)) { route ->
@@ -182,6 +196,9 @@ fun KelpieNavigation(repository: HostsRepository, preferences: UiPreferences) {
                         onAddHost = { backStack.showDetail(AddHostRoute) },
                         onOpenHost = { backStack.showDetail(PairingRoute(it)) },
                     )
+                }
+                entry<SettingsRoute> {
+                    SettingsScreen(repository, preferences)
                 }
                 entry<AddHostRoute>(metadata = ListDetailSceneStrategy.detailPane(HOSTS_SCENE)) {
                     AddHostScreen(

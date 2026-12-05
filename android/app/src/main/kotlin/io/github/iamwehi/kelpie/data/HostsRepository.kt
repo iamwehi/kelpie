@@ -78,6 +78,9 @@ class HostsRepository(
     suspend fun send(hostId: String, paneId: String, text: String?, keys: List<String>) =
         core.sendInput(hostId, paneId, text, keys)
 
+    /** Closes the agent in [paneId] (its pane, or its tab or workspace if nothing else is there). */
+    suspend fun closeSession(hostId: String, paneId: String) = core.closeSession(hostId, paneId)
+
     suspend fun sessionOptions(hostId: String): SessionOptionsRecord = core.sessionOptions(hostId)
 
     /** Starts [agent] in [cwd]; returns once it is ready, blocked, or slow to start (~30 s). */

@@ -180,6 +180,8 @@ pub struct HostStateRecord {
     pub post_quantum: Option<bool>,
     /// The app may start agents on this host.
     pub sessions: bool,
+    /// The app may close agents on this host.
+    pub close: bool,
 }
 
 /// What a host offers for a new session.
@@ -284,6 +286,7 @@ impl hosts::Listener for ListenerAdapter {
                     herdr_connected: h.herdr_connected,
                     post_quantum: h.post_quantum,
                     sessions: h.sessions,
+                    close: h.close,
                 })
                 .collect(),
         );
@@ -491,6 +494,14 @@ impl KelpieHosts {
             })
         })
         .await
+    }
+
+    /// Closes the agent in `pane_id`: its pane, and its tab or workspace when nothing else is
+    /// in it. The agent then leaves the inbox.
+    pub async fn close_session(&self, host_id: String, pane_id: String) -> Result<(), KelpieError> {
+        let manager = self.manager.clone();
+        self.on_runtime(async move { Ok(manager.close(&host_id, &pane_id).await?) })
+            .await
     }
 
     /// Types `text` (if any), then presses `keys` in a pane.

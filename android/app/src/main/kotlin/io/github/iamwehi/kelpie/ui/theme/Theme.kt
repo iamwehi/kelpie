@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.iamwehi.kelpie.data.ThemeMode
 
 /**
  * Colors Material's scheme has no slot for: the accent for the main action (the scheme's primary
@@ -177,9 +178,13 @@ val MetaStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, l
  * launcher icon's amber on warm dark or cream) before that. Status tones are the same in both.
  */
 @Composable
-fun KelpieTheme(content: @Composable () -> Unit) {
+fun KelpieTheme(mode: ThemeMode = ThemeMode.SYSTEM, content: @Composable () -> Unit) {
     val context = LocalContext.current
-    val dark = isSystemInDarkTheme()
+    val dark = when (mode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
     val dynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val scheme = when {
         dynamic -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)

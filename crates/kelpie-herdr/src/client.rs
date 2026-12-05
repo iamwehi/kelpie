@@ -302,6 +302,14 @@ impl Client {
         self.expect_ok("tab.close", &params).await
     }
 
+    /// `pane.close`.
+    pub async fn pane_close(&self, pane_id: &str) -> Result<(), CallError> {
+        let params = PaneTarget {
+            pane_id: pane_id.to_owned(),
+        };
+        self.expect_ok("pane.close", &params).await
+    }
+
     /// `workspace.list`.
     pub async fn workspace_list(&self) -> Result<Vec<WorkspaceInfo>, CallError> {
         match self.call("workspace.list", &serde_json::json!({})).await? {

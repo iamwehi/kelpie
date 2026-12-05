@@ -28,7 +28,13 @@ val QUICK_KEYS = listOf(
     QuickKey("↓", listOf("down")),
 )
 
-data class AgentUiState(val agent: AgentRecord? = null, val output: String? = null)
+data class AgentUiState(
+    val agent: AgentRecord? = null,
+    val output: String? = null,
+    /** The host lets the app close this agent. */
+    val canClose: Boolean = false,
+    val closing: Boolean = false,
+)
 
 /** One agent's screen text (polled) and input, shared by the detail and full-screen views. */
 class AgentViewModel(
@@ -37,13 +43,28 @@ class AgentViewModel(
     private val paneId: String,
 ) : ViewModel() {
     private val output = MutableStateFlow<String?>(null)
+    private val closing = MutableStateFlow(false)
     private val errors = Channel<String>(Channel.BUFFERED)
+    private val closedEvents = Channel<Unit>(Channel.CONFLATED)
 
     /** Failures to show once. */
     val messages = errors.receiveAsFlow()
 
-    val state: StateFlow<AgentUiState> = combine(repository.agents, output) { agents, text ->
-        AgentUiState(agents.firstOrNull { it.hostId == hostId && it.paneId == paneId }, text)
+    /** Emits once the agent has been closed. */
+    val closed = closedEvents.receiveAsFlow()
+
+    val state: StateFlow<AgentUiState> = combine(
+        repository.agents,
+        repository.hostStates,
+        output,
+        closing,
+    ) { agents, hosts, text, isClosing ->
+        AgentUiState(
+            agent = agents.firstOrNull { it.hostId == hostId && it.paneId == paneId },
+            output = text,
+            canClose = hosts.firstOrNull { it.id == hostId }?.close == true,
+            closing = isClosing,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AgentUiState())
 
     /** Re-reads the screen every [intervalMs] while called (i.e. while the view is shown). */
@@ -55,6 +76,8 @@ class AgentViewModel(
     }
 
     private suspend fun reload() {
+        // The pane is going away; reading it would only fail.
+        if (closing.value) return
         try {
             output.value = repository.output(hostId, paneId)
         } catch (e: KelpieException) {
@@ -69,6 +92,21 @@ class AgentViewModel(
                 delay(300)
                 reload()
             } catch (e: KelpieException) {
+                errors.trySend(e.message ?: e.toString())
+            }
+        }
+    }
+
+    /** Closes the agent: its pane, or its tab or workspace if nothing else is there. */
+    fun close() {
+        if (closing.value) return
+        viewModelScope.launch {
+            closing.value = true
+            try {
+                repository.closeSession(hostId, paneId)
+                closedEvents.trySend(Unit)
+            } catch (e: KelpieException) {
+                closing.value = false
                 errors.trySend(e.message ?: e.toString())
             }
         }

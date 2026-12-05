@@ -68,6 +68,8 @@ pub struct HostState {
     pub post_quantum: Option<bool>,
     /// The bridge lets the app start agents (capability `sessions`), as last reported.
     pub sessions: bool,
+    /// The bridge lets the app close agents (capability `close`), as last reported.
+    pub close: bool,
 }
 
 /// One agent in the merged list.
@@ -205,6 +207,7 @@ impl HostManager {
                 herdr_connected: false,
                 post_quantum: None,
                 sessions: false,
+                close: false,
             },
             agents: BTreeMap::new(),
             task: None,
@@ -285,6 +288,11 @@ impl HostManager {
         input: &PaneInput,
     ) -> Result<(), HostError> {
         Ok(self.client(host_id)?.input(pane_id, input).await?)
+    }
+
+    /// Closes the agent in a pane.
+    pub async fn close(&self, host_id: &str, pane_id: &str) -> Result<(), HostError> {
+        Ok(self.client(host_id)?.close(pane_id).await?)
     }
 
     /// What the host offers for a new session.
@@ -468,6 +476,7 @@ async fn host_session(inner: &Inner, host_id: &str) -> Result<(), SessionError> 
         h.state.status = HostStatus::Connected;
         h.state.herdr_connected = info.herdr.connected;
         h.state.sessions = info.capabilities.iter().any(|c| c == "sessions");
+        h.state.close = info.capabilities.iter().any(|c| c == "close");
         h.state.post_quantum = post_quantum;
         h.agents = list
             .agents
