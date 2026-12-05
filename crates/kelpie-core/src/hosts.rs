@@ -611,6 +611,9 @@ async fn host_session(inner: &Inner, host_id: &str) -> Result<(), SessionError> 
             host.config.id.clone(),
         )
     };
+    // The list first: its cursor must not be newer than the herdr state `info` reports, or a
+    // herdr change between the two is in neither (it precedes the events we subscribe to).
+    let list = client.agents().await?;
     let info = client.info().await?;
     if info.host_id != expected_id {
         return Err(SessionError::WrongBridge {
@@ -633,7 +636,6 @@ async fn host_session(inner: &Inner, host_id: &str) -> Result<(), SessionError> 
         (Some(_), None) => PushState::Unregistered,
         (Some(_), Some(subscription)) => register_push(&client, Some(subscription)).await,
     };
-    let list = client.agents().await?;
     let mut events = client.events(Some(&list.cursor)).await?;
     let mut stale_push = None;
     update(inner, host_id, |h| {
