@@ -3,6 +3,7 @@
 mod api;
 pub mod config;
 pub mod devices;
+pub mod doctor;
 mod events;
 mod files;
 pub mod pair;

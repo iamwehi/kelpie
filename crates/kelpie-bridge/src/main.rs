@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 use kelpie_bridge::{
     BridgeOptions, config,
     devices::{self, Authorized},
+    doctor,
     pair::{self, PairError, PairOptions},
     push, revocation,
 };
@@ -54,6 +55,19 @@ enum Command {
         /// File to add the phone's key to (default: ~/.ssh/authorized_keys).
         #[arg(long)]
         authorized_keys: Option<PathBuf>,
+    },
+    /// Check what the app needs on this machine (herdr, the bridge, sshd, keys) and explain
+    /// each problem.
+    Doctor {
+        /// sshd's port (default: from sshd_config, else 22).
+        #[arg(long)]
+        port: Option<u16>,
+        /// The file sshd reads device keys from (default: ~/.ssh/authorized_keys).
+        #[arg(long)]
+        authorized_keys: Option<PathBuf>,
+        /// sshd's configuration.
+        #[arg(long, default_value = "/etc/ssh/sshd_config")]
+        sshd_config: PathBuf,
     },
     /// Manage paired devices.
     Devices {
@@ -151,6 +165,32 @@ fn real_main(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             };
             let authorized_keys = authorized_keys_path(authorized_keys)?;
             run_pair(&options, &authorized_keys, &config_path)
+        }
+        Command::Doctor {
+            port,
+            authorized_keys,
+            sshd_config,
+        } => {
+            let options = doctor::DoctorOptions {
+                config_path,
+                authorized_keys: authorized_keys_path(authorized_keys)?,
+                ssh_port: port,
+                sshd_config,
+                user: current_user()?,
+                home: dirs::home_dir().ok_or("cannot determine the home directory")?,
+            };
+            let findings = tokio::runtime::Runtime::new()?.block_on(doctor::run(&options));
+            for finding in &findings {
+                println!("{finding}");
+            }
+            let problems = findings
+                .iter()
+                .filter(|f| f.level == doctor::Level::Fail)
+                .count();
+            match problems {
+                0 => Ok(()),
+                n => Err(format!("{n} problem(s) to fix").into()),
+            }
         }
         Command::Devices { command } => match command {
             DevicesCommand::Authorize {
