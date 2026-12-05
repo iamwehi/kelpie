@@ -17,6 +17,8 @@ use crate::{
     sessions::SessionPolicy,
     state::{Store, system_clock},
     sync,
+    transcript::TranscriptPolicy,
+    uploads::{UploadPolicy, Uploads},
 };
 
 /// Everything needed to run a bridge.
@@ -32,6 +34,10 @@ pub struct BridgeOptions {
     pub event_buffer: usize,
     /// Which agents the app may start.
     pub sessions: SessionPolicy,
+    /// Whether and how large files the app may send.
+    pub uploads: UploadPolicy,
+    /// Whether the app may read agents' transcripts, and where they are.
+    pub transcripts: TranscriptPolicy,
 }
 
 /// Errors starting or running the bridge.
@@ -69,6 +75,8 @@ impl BridgeOptions {
             api_socket: config.socket_path()?,
             event_buffer: config.api.event_buffer,
             sessions: SessionPolicy::from_config(&config.sessions),
+            uploads: UploadPolicy::from_config(&config.uploads),
+            transcripts: TranscriptPolicy::from_config(&config.transcripts),
         })
     }
 }
@@ -90,6 +98,8 @@ pub async fn run(options: BridgeOptions, shutdown: CancellationToken) -> Result<
         identity,
         herdr,
         sessions: Arc::new(options.sessions),
+        uploads: Arc::new(Uploads::new(options.uploads)),
+        transcripts: Arc::new(options.transcripts),
         shutdown: shutdown.clone(),
     });
 

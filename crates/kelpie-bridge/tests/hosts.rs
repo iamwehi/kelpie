@@ -85,6 +85,8 @@ impl Bridge {
                 api_socket: socket.clone(),
                 event_buffer: 64,
                 sessions: Default::default(),
+                uploads: Default::default(),
+                transcripts: Default::default(),
             },
             shutdown.clone(),
         ));
@@ -244,6 +246,8 @@ async fn refuses_a_different_bridge_and_recovers_when_a_bridge_returns() {
             api_socket: later,
             event_buffer: 64,
             sessions: Default::default(),
+            uploads: Default::default(),
+            transcripts: Default::default(),
         },
         shutdown.clone(),
     ));

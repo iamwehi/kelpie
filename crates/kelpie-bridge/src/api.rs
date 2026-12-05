@@ -4,7 +4,11 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
+    body::Bytes,
+    extract::{
+        DefaultBodyLimit, Path, Query, State,
+        rejection::{BytesRejection, JsonRejection},
+    },
     http::{HeaderMap, StatusCode, header},
     response::{
         IntoResponse, Response,
@@ -16,9 +20,9 @@ use futures_util::{Stream, StreamExt};
 use kelpie_herdr::launch::StartError;
 use kelpie_herdr::{CallError, Client};
 use kelpie_proto::{
-    AgentList, Info, MAX_INPUT_KEYS, MAX_INPUT_TEXT, MAX_OUTPUT_LINES, NewSession,
+    AgentList, Info, MAX_INPUT_KEYS, MAX_INPUT_TEXT, MAX_OUTPUT_LINES, NewSession, NewUpload,
     PROBLEM_CONTENT_TYPE, PaneInput, PaneOutput, Problem, SessionOptions, SessionStarted,
-    keys::is_valid_key,
+    Transcript, UploadProgress, UploadStarted, Uploaded, keys::is_valid_key,
 };
 use serde::Deserialize;
 
@@ -27,6 +31,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     sessions::{self, SessionError, SessionPolicy},
     state::Store,
+    transcript::{self, TranscriptError, TranscriptPolicy},
+    uploads::{CHUNK_BYTES, UploadError, Uploads},
 };
 
 /// Identity of this bridge, fixed for the process lifetime.
@@ -42,6 +48,8 @@ pub(crate) struct AppState {
     pub(crate) identity: Arc<Identity>,
     pub(crate) herdr: Client,
     pub(crate) sessions: Arc<SessionPolicy>,
+    pub(crate) uploads: Arc<Uploads>,
+    pub(crate) transcripts: Arc<TranscriptPolicy>,
     /// Cancelled at shutdown; ends open event streams so graceful shutdown can complete.
     pub(crate) shutdown: CancellationToken,
 }
@@ -53,6 +61,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v1/events", get(events))
         .route("/v1/panes/{id}", delete(close_pane))
         .route("/v1/panes/{id}/output", get(output))
+        .route("/v1/panes/{id}/transcript", get(pane_transcript))
         .route(
             "/v1/panes/{id}/input",
             post(input).layer(DefaultBodyLimit::max(MAX_INPUT_TEXT * 4 + 8 * 1024)),
@@ -62,6 +71,16 @@ pub(crate) fn router(state: AppState) -> Router {
             "/v1/sessions",
             post(start_session).layer(DefaultBodyLimit::max(MAX_INPUT_TEXT * 4 + 8 * 1024)),
         )
+        .route("/v1/uploads", post(start_upload))
+        .route(
+            "/v1/uploads/{id}",
+            get(upload_progress)
+                .put(upload_chunk)
+                .delete(cancel_upload)
+                // A little over a chunk, so an oversized one gets the bridge's own explanation.
+                .layer(DefaultBodyLimit::max(CHUNK_BYTES as usize + 1)),
+        )
+        .route("/v1/uploads/{id}/finish", post(finish_upload))
         .fallback(not_found)
         .with_state(state)
 }
@@ -135,6 +154,39 @@ impl From<SessionError> for ApiError {
     }
 }
 
+impl From<TranscriptError> for ApiError {
+    fn from(e: TranscriptError) -> Self {
+        let status = match &e {
+            TranscriptError::Herdr(call) => return Self::from_call(call),
+            TranscriptError::Disabled => StatusCode::FORBIDDEN,
+            TranscriptError::NoAgent
+            | TranscriptError::Unsupported(_)
+            | TranscriptError::NotFound => StatusCode::NOT_FOUND,
+            TranscriptError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self::new(status, e.to_string())
+    }
+}
+
+impl From<UploadError> for ApiError {
+    fn from(e: UploadError) -> Self {
+        let status = match &e {
+            UploadError::Disabled => StatusCode::FORBIDDEN,
+            UploadError::Empty | UploadError::SizeMismatch { .. } => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            UploadError::TooLarge { .. } | UploadError::ChunkTooLarge => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
+            UploadError::TooMany => StatusCode::TOO_MANY_REQUESTS,
+            UploadError::NotFound => StatusCode::NOT_FOUND,
+            UploadError::Busy | UploadError::WrongOffset { .. } => StatusCode::CONFLICT,
+            UploadError::UnsafeDir(_) | UploadError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self::new(status, e.to_string())
+    }
+}
+
 async fn not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "no such endpoint")
 }
@@ -146,6 +198,13 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
     if state.sessions.enabled() {
         capabilities.push("sessions".into());
     }
+    if state.transcripts.enabled() {
+        capabilities.push("transcripts".into());
+    }
+    let uploads = state.uploads.policy().enabled();
+    if uploads {
+        capabilities.push("uploads".into());
+    }
     Json(Info {
         api_version: kelpie_proto::API_VERSION,
         bridge_version: env!("CARGO_PKG_VERSION").into(),
@@ -153,6 +212,7 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
         host_label: state.identity.host_label.clone(),
         herdr: state.store.herdr(),
         capabilities,
+        max_upload_bytes: uploads.then(|| state.uploads.policy().max_bytes()),
     })
 }
 
@@ -214,6 +274,29 @@ async fn output(
         text: read.text,
         truncated: read.truncated,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+struct TranscriptQuery {
+    /// Cursor of an earlier answer; without it, the recent conversation.
+    after: Option<String>,
+}
+
+/// `GET /v1/panes/{id}/transcript`: see [`transcript::read`].
+async fn pane_transcript(
+    State(state): State<AppState>,
+    Path(pane_id): Path<String>,
+    query: Result<Query<TranscriptQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Transcript>, ApiError> {
+    let Query(query) = query.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.body_text()))?;
+    let transcript = transcript::read(
+        &state.herdr,
+        &state.transcripts,
+        &pane_id,
+        query.after.as_deref(),
+    )
+    .await?;
+    Ok(Json(transcript))
 }
 
 async fn input(
@@ -282,5 +365,63 @@ async fn close_pane(
     Path(pane_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     sessions::close(&state.herdr, &pane_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /v1/uploads`: starts receiving a file in chunks (see [`NewUpload`]).
+async fn start_upload(
+    State(state): State<AppState>,
+    body: Result<Json<NewUpload>, JsonRejection>,
+) -> Result<(StatusCode, Json<UploadStarted>), ApiError> {
+    let Json(request) = body.map_err(|e| ApiError::new(e.status(), e.body_text()))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(state.uploads.start(request).await?),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct ChunkQuery {
+    /// Bytes received so far.
+    offset: u64,
+}
+
+/// `PUT /v1/uploads/{id}?offset=`: one chunk, the raw body.
+async fn upload_chunk(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    query: Result<Query<ChunkQuery>, axum::extract::rejection::QueryRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<UploadProgress>, ApiError> {
+    let Query(query) = query.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.body_text()))?;
+    let data = body.map_err(|e| match e.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => UploadError::ChunkTooLarge.into(),
+        status => ApiError::new(status, e.body_text()),
+    })?;
+    Ok(Json(state.uploads.chunk(&id, query.offset, data).await?))
+}
+
+/// `GET /v1/uploads/{id}`: where to resume.
+async fn upload_progress(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<UploadProgress>, ApiError> {
+    Ok(Json(state.uploads.progress(&id).await?))
+}
+
+/// `POST /v1/uploads/{id}/finish`: the file is complete; returns its path.
+async fn finish_upload(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Uploaded>), ApiError> {
+    Ok((StatusCode::CREATED, Json(state.uploads.finish(&id).await?)))
+}
+
+/// `DELETE /v1/uploads/{id}`: abandons an upload.
+async fn cancel_upload(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state.uploads.cancel(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

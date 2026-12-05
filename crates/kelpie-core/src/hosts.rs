@@ -13,7 +13,8 @@ use std::{
 };
 
 use kelpie_proto::{
-    Agent, Event, NewSession, PaneInput, PaneOutput, SessionOptions, SessionStarted,
+    Agent, Event, NewSession, PaneInput, PaneOutput, SessionOptions, SessionStarted, Transcript,
+    Uploaded,
 };
 use tokio::task::JoinHandle;
 
@@ -21,6 +22,7 @@ use crate::{
     BridgeClient, ClientError,
     ssh::{ClientKey, SshConnector, SshError, SshTarget},
     transport::{Connector, UnixConnector},
+    upload,
 };
 
 /// How to reach a bridge.
@@ -70,6 +72,11 @@ pub struct HostState {
     pub sessions: bool,
     /// The bridge lets the app close agents (capability `close`), as last reported.
     pub close: bool,
+    /// The bridge serves agents' conversations as text (capability `transcripts`), as last
+    /// reported.
+    pub transcripts: bool,
+    /// Largest file the bridge accepts (`None`: no uploads), as last reported.
+    pub max_upload_bytes: Option<u64>,
 }
 
 /// One agent in the merged list.
@@ -96,6 +103,8 @@ pub enum HostError {
     UnknownHost(String),
     #[error(transparent)]
     Client(#[from] ClientError),
+    #[error(transparent)]
+    Upload(#[from] upload::UploadError),
 }
 
 struct Host {
@@ -208,6 +217,8 @@ impl HostManager {
                 post_quantum: None,
                 sessions: false,
                 close: false,
+                transcripts: false,
+                max_upload_bytes: None,
             },
             agents: BTreeMap::new(),
             task: None,
@@ -280,6 +291,16 @@ impl HostManager {
         Ok(self.client(host_id)?.output(pane_id, history_lines).await?)
     }
 
+    /// A pane's conversation after the cursor `after`, or its recent part.
+    pub async fn transcript(
+        &self,
+        host_id: &str,
+        pane_id: &str,
+        after: Option<&str>,
+    ) -> Result<Transcript, HostError> {
+        Ok(self.client(host_id)?.transcript(pane_id, after).await?)
+    }
+
     /// Sends text and keys to a pane.
     pub async fn input(
         &self,
@@ -293,6 +314,19 @@ impl HostManager {
     /// Closes the agent in a pane.
     pub async fn close(&self, host_id: &str, pane_id: &str) -> Result<(), HostError> {
         Ok(self.client(host_id)?.close(pane_id).await?)
+    }
+
+    /// Sends a file to the host in chunks; returns where it was saved. See [`upload::send`].
+    pub async fn upload(
+        &self,
+        host_id: &str,
+        name: &str,
+        size: Option<u64>,
+        source: Box<dyn upload::ChunkSource>,
+        progress: impl Fn(u64) + Send,
+    ) -> Result<Uploaded, HostError> {
+        let client = self.client(host_id)?;
+        Ok(upload::send(&client, name, size, source, progress).await?)
     }
 
     /// What the host offers for a new session.
@@ -477,6 +511,10 @@ async fn host_session(inner: &Inner, host_id: &str) -> Result<(), SessionError> 
         h.state.herdr_connected = info.herdr.connected;
         h.state.sessions = info.capabilities.iter().any(|c| c == "sessions");
         h.state.close = info.capabilities.iter().any(|c| c == "close");
+        h.state.transcripts = info.capabilities.iter().any(|c| c == "transcripts");
+        h.state.max_upload_bytes = info
+            .max_upload_bytes
+            .filter(|_| info.capabilities.iter().any(|c| c == "uploads"));
         h.state.post_quantum = post_quantum;
         h.agents = list
             .agents

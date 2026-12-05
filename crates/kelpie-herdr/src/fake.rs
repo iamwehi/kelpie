@@ -304,6 +304,16 @@ impl FakeHerdr {
             .count()
     }
 
+    /// Makes `pane_id` report an agent session, as herdr's agent integrations do: `kind` is `id`
+    /// or `path`.
+    pub fn set_agent_session(&self, pane_id: &str, kind: &str, value: &str) {
+        if let Some(pane) = self.lock().panes.get_mut(pane_id) {
+            let agent = pane["agent"].clone();
+            pane["agent_session"] =
+                json!({"source": "hook", "agent": agent, "kind": kind, "value": value});
+        }
+    }
+
     /// Sets the text `pane.read` returns for `pane_id`.
     pub fn set_screen(&self, pane_id: &str, text: &str) {
         self.lock()

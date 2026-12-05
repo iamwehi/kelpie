@@ -126,6 +126,21 @@
     <string name="settings_license">Free software under the GNU AGPL v3.</string>
     <string name="settings_source">Source code</string>
 
+    <string name="attach">Attach a file</string>
+    <string name="attach_image">Image</string>
+    <string name="attach_file">File</string>
+    <string name="upload_too_large">%1$s is too large: this host takes files up to %2$s.</string>
+
+    <string name="show_terminal">Show terminal</string>
+    <string name="show_chat">Show conversation</string>
+    <string name="chat_truncated">Earlier messages are not shown here.</string>
+    <string name="chat_blocked">Waiting for you</string>
+    <string name="chat_working">Working…</string>
+    <string name="chat_tool_input">Input</string>
+    <string name="chat_tool_result">Result</string>
+    <string name="chat_tool_failed">Failed</string>
+    <string name="chat_tool_running">Running…</string>
+
     <string name="loading_output">Loading…</string>
     <string name="reply_hint">Reply</string>
 </resources>

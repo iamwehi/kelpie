@@ -37,6 +37,8 @@ impl Env {
             api_socket: api_socket.clone(),
             event_buffer: 64,
             sessions: Default::default(),
+            uploads: Default::default(),
+            transcripts: Default::default(),
         };
         let shutdown = CancellationToken::new();
         let bridge = tokio::spawn(kelpie_bridge::run(options, shutdown.clone()));

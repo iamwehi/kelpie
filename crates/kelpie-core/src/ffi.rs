@@ -3,12 +3,13 @@
 
 use std::sync::Arc;
 
-use kelpie_proto::{AgentStatus, NewSession, PaneInput, Problem, pairing::Pairing};
+use kelpie_proto::{AgentStatus, NewSession, PaneInput, Problem, TranscriptItem, pairing::Pairing};
 
 use crate::{
     ClientError,
     hosts::{self, HostAgent, HostConfig, HostManager, HostState, HostStatus, Transport},
     ssh::{ClientKey, Hop, SshTarget},
+    upload::{ChunkSource, UploadError},
 };
 
 /// Errors reported to Kotlin.
@@ -30,17 +31,33 @@ impl From<hosts::HostError> for KelpieError {
     fn from(e: hosts::HostError) -> Self {
         match e {
             hosts::HostError::UnknownHost(_) => Self::UnknownHost(e.to_string()),
-            // The bridge's own explanation reads better than "bridge returned 422: ...".
-            hosts::HostError::Client(ClientError::Status {
-                problem:
-                    Some(Problem {
-                        detail: Some(detail),
-                        ..
-                    }),
-                ..
-            }) => Self::Request(detail),
-            hosts::HostError::Client(_) => Self::Request(e.to_string()),
+            hosts::HostError::Client(e) | hosts::HostError::Upload(UploadError::Client(e)) => {
+                Self::Request(client_message(e))
+            }
+            hosts::HostError::Upload(e) => Self::Request(e.to_string()),
         }
+    }
+}
+
+/// The bridge's own explanation, which reads better than "bridge returned 422: ...".
+fn client_message(e: ClientError) -> String {
+    match e {
+        ClientError::Status {
+            problem:
+                Some(Problem {
+                    detail: Some(detail),
+                    ..
+                }),
+            ..
+        } => detail,
+        e => e.to_string(),
+    }
+}
+
+/// An exception thrown by app code UniFFI calls back into.
+impl From<uniffi::UnexpectedUniFFICallbackError> for KelpieError {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Request(e.reason)
     }
 }
 
@@ -182,6 +199,49 @@ pub struct HostStateRecord {
     pub sessions: bool,
     /// The app may close agents on this host.
     pub close: bool,
+    /// The host can show conversations as text (for the agents it knows how to read).
+    pub transcripts: bool,
+    /// Largest file the app may send to this host; `None` when it takes no files.
+    pub max_upload_bytes: Option<u64>,
+}
+
+/// One entry of an agent's conversation.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum TranscriptItemRecord {
+    /// Something the user wrote.
+    User { id: String, text: String },
+    /// The agent's answer (Markdown).
+    Assistant { id: String, text: String },
+    /// The agent used a tool; `tool_id` pairs it with its result.
+    ToolCall {
+        id: String,
+        tool_id: String,
+        name: String,
+        /// One line saying what the call does; may be empty.
+        summary: String,
+        /// The whole input (JSON), possibly cut short.
+        input: Option<String>,
+    },
+    /// What a tool answered, possibly cut short.
+    ToolResult {
+        id: String,
+        tool_id: String,
+        text: String,
+        is_error: bool,
+    },
+}
+
+/// Part of an agent's conversation.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TranscriptRecord {
+    /// New items, oldest first.
+    pub items: Vec<TranscriptItemRecord>,
+    /// Pass to the next call to get only what follows.
+    pub cursor: String,
+    /// `items` replace what the app holds (first read, or the agent began another conversation).
+    pub reset: bool,
+    /// Older items were left out.
+    pub truncated: bool,
 }
 
 /// What a host offers for a new session.
@@ -268,6 +328,26 @@ pub trait HostListener: Send + Sync {
 
 struct ListenerAdapter(Arc<dyn HostListener>);
 
+/// Supplies a file being uploaded and hears how far it got.
+#[uniffi::export(with_foreign)]
+pub trait UploadSource: Send + Sync {
+    /// The next bytes, at most `max` (fewer only at the end); empty once everything was read.
+    /// Called on a background thread; may block.
+    fn read(&self, max: u32) -> Result<Vec<u8>, KelpieError>;
+    /// Bytes the host has received so far.
+    fn on_progress(&self, sent: u64);
+}
+
+struct SourceAdapter(Arc<dyn UploadSource>);
+
+impl ChunkSource for SourceAdapter {
+    fn read(&mut self, max: usize) -> std::io::Result<Vec<u8>> {
+        self.0
+            .read(u32::try_from(max).unwrap_or(u32::MAX))
+            .map_err(std::io::Error::other)
+    }
+}
+
 impl hosts::Listener for ListenerAdapter {
     fn hosts_changed(&self, hosts: Vec<HostState>) {
         self.0.on_hosts(
@@ -287,6 +367,8 @@ impl hosts::Listener for ListenerAdapter {
                     post_quantum: h.post_quantum,
                     sessions: h.sessions,
                     close: h.close,
+                    transcripts: h.transcripts,
+                    max_upload_bytes: h.max_upload_bytes,
                 })
                 .collect(),
         );
@@ -443,6 +525,73 @@ impl KelpieHosts {
         .await
     }
 
+    /// The conversation of the agent in a pane after the cursor `after` (or its recent part), or
+    /// `None` when the host has no transcript for it and only the terminal can be shown.
+    pub async fn transcript(
+        &self,
+        host_id: String,
+        pane_id: String,
+        after: Option<String>,
+    ) -> Result<Option<TranscriptRecord>, KelpieError> {
+        let manager = self.manager.clone();
+        self.on_runtime(async move {
+            let transcript = match manager
+                .transcript(&host_id, &pane_id, after.as_deref())
+                .await
+            {
+                Ok(transcript) => transcript,
+                Err(hosts::HostError::Client(ClientError::Status {
+                    status: 403 | 404, ..
+                })) => return Ok(None),
+                Err(e) => return Err(e.into()),
+            };
+            let items = transcript
+                .items
+                .into_iter()
+                .filter_map(|item| match item {
+                    TranscriptItem::User { id, text } => {
+                        Some(TranscriptItemRecord::User { id, text })
+                    }
+                    TranscriptItem::Assistant { id, text } => {
+                        Some(TranscriptItemRecord::Assistant { id, text })
+                    }
+                    TranscriptItem::ToolCall {
+                        id,
+                        tool_id,
+                        name,
+                        summary,
+                        input,
+                    } => Some(TranscriptItemRecord::ToolCall {
+                        id,
+                        tool_id,
+                        name,
+                        summary,
+                        input,
+                    }),
+                    TranscriptItem::ToolResult {
+                        id,
+                        tool_id,
+                        text,
+                        is_error,
+                    } => Some(TranscriptItemRecord::ToolResult {
+                        id,
+                        tool_id,
+                        text,
+                        is_error,
+                    }),
+                    TranscriptItem::Unknown => None,
+                })
+                .collect();
+            Ok(Some(TranscriptRecord {
+                items,
+                cursor: transcript.cursor,
+                reset: transcript.reset,
+                truncated: transcript.truncated,
+            }))
+        })
+        .await
+    }
+
     /// What `host_id` offers for a new session.
     pub async fn session_options(
         &self,
@@ -502,6 +651,28 @@ impl KelpieHosts {
         let manager = self.manager.clone();
         self.on_runtime(async move { Ok(manager.close(&host_id, &pane_id).await?) })
             .await
+    }
+
+    /// Sends a file to `host_id` in chunks read from `source`, saved there as a new file named
+    /// after `name` (in a private temporary directory); returns its absolute path on the host.
+    /// `size` (bytes), when known, lets the host refuse an oversized file before it is sent.
+    pub async fn upload(
+        &self,
+        host_id: String,
+        name: String,
+        size: Option<u64>,
+        source: Arc<dyn UploadSource>,
+    ) -> Result<String, KelpieError> {
+        let manager = self.manager.clone();
+        self.on_runtime(async move {
+            let chunks = Box::new(SourceAdapter(source.clone()));
+            let progress = move |sent| source.on_progress(sent);
+            Ok(manager
+                .upload(&host_id, &name, size, chunks, progress)
+                .await?
+                .path)
+        })
+        .await
     }
 
     /// Types `text` (if any), then presses `keys` in a pane.

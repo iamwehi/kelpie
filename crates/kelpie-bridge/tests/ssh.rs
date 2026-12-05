@@ -215,6 +215,8 @@ impl Bridge {
             api_socket: socket.clone(),
             event_buffer: 64,
             sessions: Default::default(),
+            uploads: Default::default(),
+            transcripts: Default::default(),
         };
         let shutdown = CancellationToken::new();
         tokio::spawn(kelpie_bridge::run(options, shutdown.clone()));

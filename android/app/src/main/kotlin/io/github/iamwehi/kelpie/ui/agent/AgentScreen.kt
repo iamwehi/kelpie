@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -54,7 +55,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * One agent: its screen, quick keys and a reply field. [draft] pre-fills the reply (a first prompt
+ * One agent: its conversation (or, when the host has no transcript for it or the user asks, its
+ * terminal screen), quick keys and a reply field. [draft] pre-fills the reply (a first prompt
  * that could not be sent yet). The menu closes the agent; [onClosed] runs once it is gone.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -74,13 +76,17 @@ fun AgentScreen(
     val snackbar = remember { SnackbarHostState() }
     val scroll = rememberScrollState()
     val colors = LocalKelpieColors.current
-    LaunchedEffect(vm) { vm.pollOutput(intervalMs = 2_000) }
+    val chat by vm.chat.state.collectAsStateWithLifecycle()
+    // The conversation when there is one; the terminal as a fallback, or when asked for.
+    var preferTerminal by rememberSaveable { mutableStateOf(false) }
+    val showChat = chat.available && !preferTerminal
+    LaunchedEffect(vm) { vm.poll(intervalMs = 2_000) }
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(vm) { vm.closed.collect { onClosed() } }
     var menuOpen by remember { mutableStateOf(false) }
     var confirming by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(state.output) { scroll.scrollTo(scroll.maxValue) }
+    LaunchedEffect(state.output, showChat) { scroll.scrollTo(scroll.maxValue) }
 
     Scaffold(
         topBar = {
@@ -106,6 +112,14 @@ fun AgentScreen(
                 },
                 actions = {
                     state.agent?.let { StatusChip(it.status, Modifier.padding(end = 4.dp)) }
+                    if (chat.available) {
+                        IconButton(onClick = { preferTerminal = !preferTerminal }) {
+                            Icon(
+                                painterResource(if (showChat) R.drawable.ic_terminal else R.drawable.ic_chat),
+                                contentDescription = stringResource(if (showChat) R.string.show_terminal else R.string.show_chat),
+                            )
+                        }
+                    }
                     IconButton(onClick = onFullScreen) {
                         Icon(painterResource(R.drawable.ic_fullscreen), contentDescription = stringResource(R.string.full_screen))
                     }
@@ -133,7 +147,16 @@ fun AgentScreen(
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
-            Surface(
+            if (showChat) {
+                ChatView(
+                    chat = chat,
+                    status = state.agent?.status,
+                    screen = state.output,
+                    onKey = { vm.send(null, listOf(it)) },
+                    onShowTerminal = { preferTerminal = true },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            } else Surface(
                 color = colors.terminal,
                 contentColor = colors.onTerminal,
                 shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),

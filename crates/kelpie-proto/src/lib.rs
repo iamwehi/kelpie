@@ -28,6 +28,9 @@ pub struct Info {
     pub herdr: HerdrStatus,
     /// Optional features this bridge serves (e.g. `"events"`).
     pub capabilities: Vec<String>,
+    /// Largest file the host accepts through `/v1/uploads`, in bytes; absent when uploads are off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_upload_bytes: Option<u64>,
 }
 
 /// State of the bridge's connection to herdr.
@@ -255,6 +258,105 @@ pub struct SessionStarted {
     pub prompted: bool,
 }
 
+/// Body of `POST /v1/uploads`: starts sending a file in chunks.
+///
+/// Then `PUT /v1/uploads/{id}?offset=<bytes received so far>` with each chunk as the raw body
+/// (at most [`UploadStarted::chunk_bytes`]), and `POST /v1/uploads/{id}/finish`. After a failed
+/// chunk, `GET /v1/uploads/{id}` says where to resume. `DELETE /v1/uploads/{id}` abandons it; an
+/// upload left idle is abandoned after a while.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewUpload {
+    /// The file's name on the phone; the host keeps a cleaned-up version of it.
+    pub name: String,
+    /// Total size, when known; checked against the limit up front and at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+/// `201` answer to `POST /v1/uploads`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadStarted {
+    pub upload_id: String,
+    /// Largest chunk the host accepts.
+    pub chunk_bytes: u64,
+}
+
+/// Answer to a chunk and to `GET /v1/uploads/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadProgress {
+    /// Bytes received so far: the next chunk's offset.
+    pub received: u64,
+}
+
+/// `201` answer to `POST /v1/uploads/{id}/finish`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Uploaded {
+    /// Absolute path of the saved file on the host.
+    pub path: String,
+    pub size: u64,
+}
+
+/// `GET /v1/panes/{id}/transcript?after=<cursor>`: the agent's conversation as structured items,
+/// read from the transcript the agent itself keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transcript {
+    pub pane_id: String,
+    /// Agent kind whose transcript this is (e.g. `claude`).
+    pub agent: String,
+    /// Identifies the conversation; changes when the agent starts another one.
+    pub session: String,
+    /// Items after the `after` cursor, oldest first; all (recent) items when `reset`.
+    pub items: Vec<TranscriptItem>,
+    /// Pass as `after` to get only what follows.
+    pub cursor: String,
+    /// `items` replace whatever the client holds: `after` was absent, stale or from another
+    /// conversation.
+    pub reset: bool,
+    /// Older items were left out (only when `reset`).
+    pub truncated: bool,
+}
+
+/// One entry of a [`Transcript`]. Clients skip [`TranscriptItem::Unknown`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TranscriptItem {
+    /// Something the user wrote.
+    User { id: String, text: String },
+    /// The agent's answer (Markdown).
+    Assistant { id: String, text: String },
+    /// The agent used a tool.
+    ToolCall {
+        id: String,
+        /// Pairs the call with its [`TranscriptItem::ToolResult`].
+        tool_id: String,
+        /// Tool name as the agent calls it (e.g. `Bash`).
+        name: String,
+        /// One line saying what the call does (a command, a file path); may be empty.
+        summary: String,
+        /// The whole input as pretty-printed JSON, cut at [`MAX_TRANSCRIPT_TOOL_TEXT`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+    },
+    /// What a tool answered, cut at [`MAX_TRANSCRIPT_TOOL_TEXT`].
+    ToolResult {
+        id: String,
+        tool_id: String,
+        text: String,
+        #[serde(default)]
+        is_error: bool,
+    },
+    /// An item kind this client does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Most items one `GET /v1/panes/{id}/transcript` returns.
+pub const MAX_TRANSCRIPT_ITEMS: usize = 300;
+/// Largest tool input or result text in a [`TranscriptItem`], in bytes.
+pub const MAX_TRANSCRIPT_TOOL_TEXT: usize = 4 * 1024;
+/// Largest user or assistant text in a [`TranscriptItem`], in bytes.
+pub const MAX_TRANSCRIPT_TEXT: usize = 64 * 1024;
+
 /// Largest `text` accepted by `POST /v1/panes/{id}/input`, in bytes.
 pub const MAX_INPUT_TEXT: usize = 16 * 1024;
 /// Most `keys` accepted by `POST /v1/panes/{id}/input`.
@@ -333,6 +435,36 @@ mod tests {
             Err(EventDecodeError::Payload(_))
         ));
         assert_eq!(Event::decode("resync", "not json").unwrap(), Event::Resync);
+    }
+
+    #[test]
+    fn transcript_items_are_tagged_and_unknown_kinds_are_tolerated() {
+        let call = TranscriptItem::ToolCall {
+            id: "1:0".into(),
+            tool_id: "t1".into(),
+            name: "Bash".into(),
+            summary: "ls".into(),
+            input: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&call).unwrap(),
+            serde_json::json!({"type": "tool_call", "id": "1:0", "tool_id": "t1", "name": "Bash", "summary": "ls"})
+        );
+        let items: Vec<TranscriptItem> = serde_json::from_str(
+            r#"[{"type":"user","id":"0:0","text":"hi"},{"type":"hologram","id":"9"},
+                {"type":"tool_result","id":"2:0","tool_id":"t1","text":"ok"}]"#,
+        )
+        .unwrap();
+        assert_eq!(items[1], TranscriptItem::Unknown);
+        assert_eq!(
+            items[2],
+            TranscriptItem::ToolResult {
+                id: "2:0".into(),
+                tool_id: "t1".into(),
+                text: "ok".into(),
+                is_error: false,
+            }
+        );
     }
 
     #[test]

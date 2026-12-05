@@ -10,6 +10,8 @@ import io.github.iamwehi.kelpie.core.KelpieException
 import io.github.iamwehi.kelpie.core.KelpieHosts
 import io.github.iamwehi.kelpie.core.SessionOptionsRecord
 import io.github.iamwehi.kelpie.core.SessionStartedRecord
+import io.github.iamwehi.kelpie.core.UploadSource
+import io.github.iamwehi.kelpie.core.TranscriptRecord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -75,11 +77,22 @@ class HostsRepository(
 
     suspend fun output(hostId: String, paneId: String): String = core.output(hostId, paneId, null)
 
+    /** The agent's conversation after the cursor [after] (or its recent part); null when the host has none for it. */
+    suspend fun transcript(hostId: String, paneId: String, after: String?): TranscriptRecord? =
+        core.transcript(hostId, paneId, after)
+
     suspend fun send(hostId: String, paneId: String, text: String?, keys: List<String>) =
         core.sendInput(hostId, paneId, text, keys)
 
     /** Closes the agent in [paneId] (its pane, or its tab or workspace if nothing else is there). */
     suspend fun closeSession(hostId: String, paneId: String) = core.closeSession(hostId, paneId)
+
+    /**
+     * Sends a file to [hostId] in chunks read from [source] (saved in a private temporary
+     * directory there); returns its path on the host.
+     */
+    suspend fun upload(hostId: String, name: String, size: Long?, source: UploadSource): String =
+        core.upload(hostId, name, size?.toULong(), source)
 
     suspend fun sessionOptions(hostId: String): SessionOptionsRecord = core.sessionOptions(hostId)
 

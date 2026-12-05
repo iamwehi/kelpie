@@ -63,6 +63,8 @@ async fn live_status_changes_from_real_herdr() {
         api_socket: api_socket.clone(),
         event_buffer: 256,
         sessions: Default::default(),
+        uploads: Default::default(),
+        transcripts: Default::default(),
     };
     let bridge = tokio::spawn(kelpie_bridge::run(options, shutdown.clone()));
     let client = BridgeClient::new(Arc::new(UnixConnector::new(api_socket)), "acceptance");

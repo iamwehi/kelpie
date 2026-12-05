@@ -66,6 +66,27 @@ enabled = true
 agents = ["claude", "codex"]    # default: every agent herdr can start
 ```
 
+The paperclip next to the reply field sends an image or file to the host and puts its path there
+into your reply, for the agent to read. Files go to a private temporary directory
+(`kelpie-uploads-<uid>` under `$TMPDIR` or `/tmp`), are removed after a week, and are limited to
+25 MiB:
+
+```toml
+[uploads]
+enabled = true
+max_mb = 25
+```
+
+For Claude Code the app shows the conversation as messages instead of terminal text: the bridge
+reads the transcript Claude Code keeps under `~/.claude/projects`. Other agents, and anything the
+bridge cannot read, show the terminal as before, and a button in the agent's screen switches
+between the two. To keep the bridge from reading transcripts:
+
+```toml
+[transcripts]
+enabled = false
+```
+
 No real agent handy? Run `tools/demo-agent/demo-agent.sh` in a herdr pane: it works for a few
 seconds, then waits for a y/n answer. `tools/test-host` builds a Linux container with sshd, herdr
 and the bridge, to try several machines at once; it has a stand-in `claude` for trying new

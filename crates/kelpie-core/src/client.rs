@@ -8,8 +8,9 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use kelpie_proto::{
-    AgentList, DEVICE_HEADER, Event, EventDecodeError, Info, NewSession, PaneInput, PaneOutput,
-    Problem, SessionOptions, SessionStarted,
+    AgentList, DEVICE_HEADER, Event, EventDecodeError, Info, NewSession, NewUpload, PaneInput,
+    PaneOutput, Problem, SessionOptions, SessionStarted, Transcript, UploadProgress, UploadStarted,
+    Uploaded,
 };
 use serde::de::DeserializeOwned;
 
@@ -95,7 +96,10 @@ impl BridgeClient {
         for (name, value) in extra {
             request = request.header(*name, *value);
         }
-        if body.is_some() {
+        let typed = extra
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(header::CONTENT_TYPE.as_str()));
+        if body.is_some() && !typed {
             request = request.header(header::CONTENT_TYPE, "application/json");
         }
         let request = request
@@ -133,15 +137,53 @@ impl BridgeClient {
                 body,
             )
             .await?;
-        let body = Limited::new(response.into_body(), MAX_JSON_BODY)
-            .collect()
+        read_json(response).await
+    }
+
+    /// `POST /v1/uploads`: starts sending a file in chunks. [`crate::upload::send`] runs the
+    /// whole exchange.
+    pub async fn start_upload(&self, upload: &NewUpload) -> Result<UploadStarted, ClientError> {
+        let body = serde_json::to_vec(upload)?;
+        self.json(http::Method::POST, "/v1/uploads", Some(body))
             .await
-            .map_err(|e| match e.downcast::<hyper::Error>() {
-                Ok(e) => ClientError::Http(*e),
-                Err(_) => ClientError::TooLarge,
-            })?
-            .to_bytes();
-        Ok(serde_json::from_slice(&body)?)
+    }
+
+    /// `PUT /v1/uploads/{id}?offset=`: one chunk.
+    pub async fn upload_chunk(
+        &self,
+        upload_id: &str,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<UploadProgress, ClientError> {
+        let path = format!("/v1/uploads/{}?offset={offset}", encode_segment(upload_id));
+        let headers = [
+            (header::ACCEPT.as_str(), "application/json"),
+            (header::CONTENT_TYPE.as_str(), "application/octet-stream"),
+        ];
+        let response = self
+            .send(http::Method::PUT, &path, &headers, Some(data))
+            .await?;
+        read_json(response).await
+    }
+
+    /// `GET /v1/uploads/{id}`: how much has arrived.
+    pub async fn upload_progress(&self, upload_id: &str) -> Result<UploadProgress, ClientError> {
+        self.get_json(&format!("/v1/uploads/{}", encode_segment(upload_id)))
+            .await
+    }
+
+    /// `POST /v1/uploads/{id}/finish`: the file is complete; returns where it was saved.
+    pub async fn finish_upload(&self, upload_id: &str) -> Result<Uploaded, ClientError> {
+        let path = format!("/v1/uploads/{}/finish", encode_segment(upload_id));
+        self.json(http::Method::POST, &path, None).await
+    }
+
+    /// `DELETE /v1/uploads/{id}`.
+    pub async fn cancel_upload(&self, upload_id: &str) -> Result<(), ClientError> {
+        let path = format!("/v1/uploads/{}", encode_segment(upload_id));
+        self.send(http::Method::DELETE, &path, &[], None)
+            .await
+            .map(drop)
     }
 
     /// `GET /v1/info`.
@@ -163,6 +205,20 @@ impl BridgeClient {
         let mut path = format!("/v1/panes/{}/output", encode_segment(pane_id));
         if let Some(lines) = history_lines {
             path += &format!("?lines={lines}");
+        }
+        self.get_json(&path).await
+    }
+
+    /// `GET /v1/panes/{id}/transcript`: the conversation after the cursor `after`, or its recent
+    /// part.
+    pub async fn transcript(
+        &self,
+        pane_id: &str,
+        after: Option<&str>,
+    ) -> Result<Transcript, ClientError> {
+        let mut path = format!("/v1/panes/{}/transcript", encode_segment(pane_id));
+        if let Some(cursor) = after {
+            path += &format!("?after={}", encode_segment(cursor));
         }
         self.get_json(&path).await
     }
@@ -213,6 +269,21 @@ impl BridgeClient {
             pending: VecDeque::new(),
         })
     }
+}
+
+/// Reads a JSON response body (at most [`MAX_JSON_BODY`]).
+async fn read_json<T: DeserializeOwned>(
+    response: http::Response<Incoming>,
+) -> Result<T, ClientError> {
+    let body = Limited::new(response.into_body(), MAX_JSON_BODY)
+        .collect()
+        .await
+        .map_err(|e| match e.downcast::<hyper::Error>() {
+            Ok(e) => ClientError::Http(*e),
+            Err(_) => ClientError::TooLarge,
+        })?
+        .to_bytes();
+    Ok(serde_json::from_slice(&body)?)
 }
 
 /// Percent-encodes everything but RFC 3986 unreserved characters and `:` / `@`.
@@ -317,6 +388,7 @@ mod tests {
                 error: None,
             },
             capabilities: vec!["events".into()],
+            max_upload_bytes: None,
         };
         let peer = serve("dev-1", vec![Reply::json("200 OK", &info)]);
         let got = timeout(WAIT, peer.client.info())

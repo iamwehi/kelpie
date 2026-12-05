@@ -48,6 +48,8 @@ async fn start(policy: SessionPolicy) -> Env {
             api_socket: socket.clone(),
             event_buffer: 64,
             sessions: policy.with_timing(timing),
+            uploads: Default::default(),
+            transcripts: Default::default(),
         },
         shutdown.clone(),
     ));

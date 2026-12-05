@@ -25,6 +25,50 @@ pub struct Config {
     /// Starting agents from the app.
     #[serde(default)]
     pub sessions: SessionsConfig,
+    /// Files sent from the app.
+    #[serde(default)]
+    pub uploads: UploadsConfig,
+    /// Agents' conversations as structured text.
+    #[serde(default)]
+    pub transcripts: TranscriptsConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranscriptsConfig {
+    /// Whether the app may read the transcripts agents keep of their conversations.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for TranscriptsConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UploadsConfig {
+    /// Whether the app may send files (saved in a private temporary directory).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Largest file accepted, in MiB.
+    #[serde(default = "default_upload_mb")]
+    pub max_mb: u64,
+}
+
+impl Default for UploadsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_mb: default_upload_mb(),
+        }
+    }
+}
+
+fn default_upload_mb() -> u64 {
+    25
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +189,8 @@ impl Config {
             herdr: HerdrConfig::default(),
             api: ApiConfig::default(),
             sessions: SessionsConfig::default(),
+            uploads: UploadsConfig::default(),
+            transcripts: TranscriptsConfig::default(),
         }
     }
 
@@ -240,6 +286,11 @@ impl Config {
             }),
             "[\"claude\", \"codex\"]",
         );
+        out += "\n[uploads]\n# Lets the app send files, saved in a private temporary directory.\n";
+        out += &format!("enabled = {}\n", self.uploads.enabled);
+        out += &format!("max_mb = {}\n", self.uploads.max_mb);
+        out += "\n[transcripts]\n# Lets the app show conversations as text, read from the agents' own transcript files.\n";
+        out += &format!("enabled = {}\n", self.transcripts.enabled);
         out
     }
 
