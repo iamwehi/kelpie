@@ -87,6 +87,7 @@ dependencies {
     implementation(libs.zxing.cpp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.coroutines.android)
+    implementation(libs.unifiedpush.connector)
     implementation("${libs.jna.get()}@aar")
     debugImplementation(libs.compose.ui.tooling)
 

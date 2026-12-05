@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     api::{self, AppState, Identity},
     config::{Config, ConfigError},
+    push::{self, Push, PushPolicy},
     sessions::SessionPolicy,
     state::{Store, system_clock},
     sync,
@@ -38,6 +39,8 @@ pub struct BridgeOptions {
     pub uploads: UploadPolicy,
     /// Whether the app may read agents' transcripts, and where they are.
     pub transcripts: TranscriptPolicy,
+    /// Whether and when the app is notified.
+    pub push: PushPolicy,
 }
 
 /// Errors starting or running the bridge.
@@ -61,8 +64,8 @@ pub enum ServeError {
 }
 
 impl BridgeOptions {
-    /// Options from a loaded configuration.
-    pub fn from_config(config: &Config) -> Result<Self, ServeError> {
+    /// Options from a configuration loaded from `config_path` (push state is kept next to it).
+    pub fn from_config(config: &Config, config_path: &Path) -> Result<Self, ServeError> {
         let lookup = SocketLookup {
             path: config.herdr.socket.as_deref(),
             session: config.herdr.session.as_deref(),
@@ -77,6 +80,7 @@ impl BridgeOptions {
             sessions: SessionPolicy::from_config(&config.sessions),
             uploads: UploadPolicy::from_config(&config.uploads),
             transcripts: TranscriptPolicy::from_config(&config.transcripts),
+            push: PushPolicy::from_config(&config.push, Config::push_state_path(config_path)),
         })
     }
 }
@@ -89,6 +93,22 @@ pub async fn run(options: BridgeOptions, shutdown: CancellationToken) -> Result<
     let store = Arc::new(Store::new(options.event_buffer, system_clock()));
     let herdr = Client::new(&options.herdr_socket);
     let sync = tokio::spawn(sync::run(herdr.clone(), store.clone(), shutdown.clone()));
+    // Push trouble (a corrupt state file, no TLS) leaves the rest of the bridge working.
+    let push = match Push::open(options.push, &options.host_id, &options.host_label) {
+        Ok(push) => push,
+        Err(error) => {
+            tracing::error!(%error, "push notifications are unavailable");
+            None
+        }
+    };
+    let watcher = push.clone().map(|push| {
+        tokio::spawn(push::watch(
+            store.clone(),
+            herdr.clone(),
+            push,
+            shutdown.clone(),
+        ))
+    });
     let identity = Arc::new(Identity {
         host_id: options.host_id,
         host_label: options.host_label,
@@ -100,6 +120,7 @@ pub async fn run(options: BridgeOptions, shutdown: CancellationToken) -> Result<
         sessions: Arc::new(options.sessions),
         uploads: Arc::new(Uploads::new(options.uploads)),
         transcripts: Arc::new(options.transcripts),
+        push,
         shutdown: shutdown.clone(),
     });
 
@@ -108,6 +129,9 @@ pub async fn run(options: BridgeOptions, shutdown: CancellationToken) -> Result<
         .await;
     shutdown.cancel();
     let _ = sync.await;
+    if let Some(watcher) = watcher {
+        let _ = watcher.await;
+    }
     let _ = fs::remove_file(&options.api_socket);
     served.map_err(|source| ServeError::Listen {
         path: options.api_socket,

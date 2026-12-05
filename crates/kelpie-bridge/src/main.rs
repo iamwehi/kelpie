@@ -104,7 +104,8 @@ fn real_main(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Command::Run => {
-            let options = BridgeOptions::from_config(&config::Config::load(&config_path)?)?;
+            let options =
+                BridgeOptions::from_config(&config::Config::load(&config_path)?, &config_path)?;
             let runtime = tokio::runtime::Runtime::new()?;
             runtime.block_on(async {
                 let shutdown = CancellationToken::new();

@@ -14,6 +14,7 @@ import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffo
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -29,6 +30,7 @@ import io.github.iamwehi.kelpie.R
 import io.github.iamwehi.kelpie.core.AgentState
 import io.github.iamwehi.kelpie.data.HostsRepository
 import io.github.iamwehi.kelpie.data.UiPreferences
+import io.github.iamwehi.kelpie.push.PushController
 import io.github.iamwehi.kelpie.ui.agent.AgentScreen
 import io.github.iamwehi.kelpie.ui.agent.TerminalScreen
 import io.github.iamwehi.kelpie.ui.hosts.HostsScreen
@@ -38,7 +40,11 @@ import io.github.iamwehi.kelpie.ui.pairing.PairingScreen
 import io.github.iamwehi.kelpie.ui.theme.LocalKelpieColors
 import io.github.iamwehi.kelpie.ui.session.NewSessionScreen
 import io.github.iamwehi.kelpie.ui.settings.SettingsScreen
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
+
+/** An agent to open from outside the app's navigation (a notification). */
+data class AgentTarget(val hostId: String, val paneId: String)
 
 @Serializable
 data object InboxRoute : NavKey
@@ -82,7 +88,13 @@ private fun NavBackStack<NavKey>.showDetail(route: NavKey) {
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
-fun KelpieNavigation(repository: HostsRepository, preferences: UiPreferences) {
+fun KelpieNavigation(
+    repository: HostsRepository,
+    preferences: UiPreferences,
+    push: PushController,
+    openAgent: StateFlow<AgentTarget?>,
+    onOpened: () -> Unit,
+) {
     val backStack = rememberNavBackStack(InboxRoute)
     val listDetail = rememberListDetailSceneStrategy<NavKey>()
     val top = backStack.last()
@@ -97,6 +109,13 @@ fun KelpieNavigation(repository: HostsRepository, preferences: UiPreferences) {
     }
     fun back() {
         backStack.removeLastOrNull()
+    }
+    val toOpen by openAgent.collectAsStateWithLifecycle()
+    LaunchedEffect(toOpen) {
+        val target = toOpen ?: return@LaunchedEffect
+        switchTo(InboxRoute)
+        backStack.add(AgentRoute(target.hostId, target.paneId))
+        onOpened()
     }
     val selectedAgent = (top as? AgentRoute)?.let { it.hostId to it.paneId }
     val selectedHost = (top as? PairingRoute)?.hostId
@@ -198,7 +217,7 @@ fun KelpieNavigation(repository: HostsRepository, preferences: UiPreferences) {
                     )
                 }
                 entry<SettingsRoute> {
-                    SettingsScreen(repository, preferences)
+                    SettingsScreen(repository, preferences, push)
                 }
                 entry<AddHostRoute>(metadata = ListDetailSceneStrategy.detailPane(HOSTS_SCENE)) {
                     AddHostScreen(

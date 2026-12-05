@@ -13,10 +13,12 @@ import io.github.iamwehi.kelpie.core.SessionStartedRecord
 import io.github.iamwehi.kelpie.core.UploadSource
 import io.github.iamwehi.kelpie.core.TranscriptRecord
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -26,6 +28,7 @@ class HostsRepository(
     val deviceKey: DeviceKey,
     deviceId: String,
     scope: CoroutineScope,
+    pushEndpoints: PushEndpoints,
 ) {
     private val states = MutableStateFlow<List<HostStateRecord>>(emptyList())
     private val inbox = MutableStateFlow<List<AgentRecord>>(emptyList())
@@ -38,6 +41,9 @@ class HostsRepository(
 
     /** Hosts as paired. */
     val hosts: StateFlow<List<HostRecord>> = store.hosts.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    /** Hosts as paired, read from storage (no placeholder before the first read, unlike [hosts]). */
+    val storedHosts: Flow<List<HostRecord>> = store.hosts
 
     private val core = KelpieHosts(
         deviceKey.privateOpenssh,
@@ -54,10 +60,12 @@ class HostsRepository(
     )
 
     init {
+        // Hosts first, then where each sends this phone's notifications (core only knows hosts it has).
         scope.launch {
-            store.hosts.collect { hosts ->
+            combine(store.hosts, pushEndpoints.all, ::Pair).collect { (hosts, endpoints) ->
                 try {
                     core.setHosts(hosts)
+                    hosts.forEach { core.setPush(it.id, endpoints[it.id]?.toRecord()) }
                 } catch (e: KelpieException) {
                     Log.w(TAG, "invalid stored host", e)
                 }
@@ -77,9 +85,13 @@ class HostsRepository(
 
     suspend fun output(hostId: String, paneId: String): String = core.output(hostId, paneId, null)
 
-    /** The agent's conversation after the cursor [after] (or its recent part); null when the host has none for it. */
-    suspend fun transcript(hostId: String, paneId: String, after: String?): TranscriptRecord? =
-        core.transcript(hostId, paneId, after)
+    /**
+     * The agent's conversation after the cursor [after] (or its recent part), on the branch
+     * continuing from [branch] rather than the agent's current one when given; null when the host
+     * has no transcript for it.
+     */
+    suspend fun transcript(hostId: String, paneId: String, after: String?, branch: String?): TranscriptRecord? =
+        core.transcript(hostId, paneId, after, branch)
 
     suspend fun send(hostId: String, paneId: String, text: String?, keys: List<String>) =
         core.sendInput(hostId, paneId, text, keys)
@@ -93,6 +105,9 @@ class HostsRepository(
      */
     suspend fun upload(hostId: String, name: String, size: Long?, source: UploadSource): String =
         core.upload(hostId, name, size?.toULong(), source)
+
+    /** Asks [hostId] to send this phone a test notification now. */
+    suspend fun testPush(hostId: String) = core.testPush(hostId)
 
     suspend fun sessionOptions(hostId: String): SessionOptionsRecord = core.sessionOptions(hostId)
 

@@ -1,7 +1,14 @@
 package io.github.iamwehi.kelpie.ui.settings
 
+import android.Manifest
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -10,11 +17,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -24,11 +34,14 @@ import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
@@ -36,24 +49,36 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.iamwehi.kelpie.R
+import io.github.iamwehi.kelpie.core.ConnectionStatus
+import io.github.iamwehi.kelpie.core.HostStateRecord
+import io.github.iamwehi.kelpie.core.KelpieException
+import io.github.iamwehi.kelpie.core.PushStatus
 import io.github.iamwehi.kelpie.data.HostsRepository
 import io.github.iamwehi.kelpie.data.ThemeMode
 import io.github.iamwehi.kelpie.data.UiPreferences
+import io.github.iamwehi.kelpie.push.Distributor
+import io.github.iamwehi.kelpie.push.PushController
 import io.github.iamwehi.kelpie.ui.SectionLabel
 import io.github.iamwehi.kelpie.ui.theme.LocalKelpieColors
 import io.github.iamwehi.kelpie.ui.theme.MetaStyle
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import org.unifiedpush.android.connector.FailedReason
 
 private const val SOURCE_URL = "https://github.com/iamwehi/kelpie"
+private const val NTFY_URL = "https://f-droid.org/packages/io.heckel.ntfy/"
 
 @Composable
-fun SettingsScreen(repository: HostsRepository, preferences: UiPreferences) {
+fun SettingsScreen(repository: HostsRepository, preferences: UiPreferences, push: PushController) {
     val theme by preferences.themeMode.collectAsStateWithLifecycle(ThemeMode.SYSTEM)
     val fontSize by preferences.terminalFontSize.collectAsStateWithLifecycle(UiPreferences.DEFAULT_FONT_SIZE)
     val confirmClose by preferences.confirmClose.collectAsStateWithLifecycle(true)
@@ -102,6 +127,7 @@ fun SettingsScreen(repository: HostsRepository, preferences: UiPreferences) {
                     )
                 }
             }
+            item(key = "notifications") { NotificationsGroup(repository, push) }
             item(key = "device") { DeviceGroup(repository) }
             item(key = "about") { AboutGroup() }
         }
@@ -174,6 +200,143 @@ private fun FontSizeSetting(saved: Float, onSave: (Float) -> Unit) {
             maxLines = 2,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
         )
+    }
+}
+
+/** Where notifications come through (the UnifiedPush distributor), whether Android shows them, and each host's state. */
+@Composable
+private fun NotificationsGroup(repository: HostsRepository, push: PushController) {
+    val context = LocalContext.current
+    val uri = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
+    // Re-read on return: a distributor may have been installed, or notifications turned on.
+    var refresh by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(Unit) {
+        refresh++
+        onPauseOrDispose {}
+    }
+    val current = remember(refresh) { push.current() }
+    val available = remember(refresh) { push.available() }
+    val shown = remember(refresh) { NotificationManagerCompat.from(context).areNotificationsEnabled() }
+    // Once refused, Android no longer asks: its notification settings are the way back.
+    val openSettings = {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+        )
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        refresh++
+        if (!granted) openSettings()
+    }
+    val hosts by repository.hostStates.collectAsStateWithLifecycle()
+    val failures by push.registrationFailures.collectAsStateWithLifecycle()
+
+    Group(stringResource(R.string.settings_notifications)) {
+        if (available.isEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(stringResource(R.string.push_no_distributor), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    stringResource(R.string.push_no_distributor_text),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            OutlinedButton(onClick = { uri.openUri(NTFY_URL) }) { Text(stringResource(R.string.push_get_ntfy)) }
+        } else {
+            DistributorChoice(current, available) { push.choose(it.packageName); refresh++ }
+        }
+        if (!shown) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(stringResource(R.string.push_blocked), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    stringResource(R.string.push_blocked_text),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            FilledTonalButton(onClick = {
+                val askable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                if (askable) permission.launch(Manifest.permission.POST_NOTIFICATIONS) else openSettings()
+            }) { Text(stringResource(R.string.push_turn_on)) }
+        }
+        val sent = stringResource(R.string.push_test_sent)
+        val failed = stringResource(R.string.push_test_failed)
+        hosts.forEach { host ->
+            HostPushRow(host, failures[host.id], current) {
+                scope.launch {
+                    val message = try {
+                        repository.testPush(host.id)
+                        sent
+                    } catch (e: KelpieException) {
+                        e.message ?: failed
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+}
+
+/** The distributor in use, and the others to switch to. */
+@Composable
+private fun DistributorChoice(current: Distributor?, available: List<Distributor>, onChoose: (Distributor) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(stringResource(R.string.push_distributor), style = MaterialTheme.typography.titleMedium)
+        Text(
+            current?.let { stringResource(R.string.push_distributor_current, it.label) }
+                ?: stringResource(R.string.push_distributor_none),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (available.size > 1 || current == null) {
+        Column(Modifier.selectableGroup()) {
+            available.forEach { distributor ->
+                val selected = distributor.packageName == current?.packageName
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .selectable(selected = selected, role = Role.RadioButton) { if (!selected) onChoose(distributor) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    RadioButton(selected = selected, onClick = null)
+                    Text(distributor.label, style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+        }
+    }
+}
+
+/** One host: whether its notifications reach this phone, and a test. */
+@Composable
+private fun HostPushRow(host: HostStateRecord, failure: FailedReason?, distributor: Distributor?, onTest: () -> Unit) {
+    val connected = host.status == ConnectionStatus.Connected
+    val status = when {
+        failure != null -> when (failure) {
+            FailedReason.ACTION_REQUIRED -> stringResource(R.string.push_failed_action, distributor?.label ?: "")
+            FailedReason.NETWORK -> stringResource(R.string.push_failed_network)
+            else -> stringResource(R.string.push_failed_internal)
+        }
+        else -> when (val push = host.push) {
+            PushStatus.Registered -> stringResource(R.string.push_on)
+            is PushStatus.Failed -> push.message.replaceFirstChar { it.uppercase() }
+            PushStatus.Unregistered ->
+                if (distributor == null) stringResource(R.string.push_needs_distributor) else stringResource(R.string.push_waiting)
+            PushStatus.Unavailable ->
+                if (connected) stringResource(R.string.push_host_off) else stringResource(R.string.push_not_connected)
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(host.label, style = MaterialTheme.typography.titleMedium)
+            Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        TextButton(onClick = onTest, enabled = connected && host.push == PushStatus.Registered) {
+            Text(stringResource(R.string.push_test))
+        }
     }
 }
 

@@ -68,6 +68,7 @@ async fn start(uploads: impl FnOnce(&Path) -> UploadPolicy) -> Env {
             event_buffer: 64,
             sessions: Default::default(),
             transcripts: Default::default(),
+            push: Default::default(),
             uploads: uploads(&dir.path().join("uploads")),
         },
         shutdown.clone(),

@@ -375,7 +375,7 @@ impl Config {
                 self.push
                     .notify
                     .iter()
-                    .map(|s| toml::Value::String(status_name(*s).into()))
+                    .map(|s| toml::Value::String(status_name(*s)))
                     .collect()
             )
         );

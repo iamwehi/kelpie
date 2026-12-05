@@ -5,7 +5,7 @@ use std::{fs, io::Write, path::PathBuf, sync::Arc, time::Duration};
 use kelpie_bridge::{BridgeOptions, transcript::TranscriptPolicy};
 use kelpie_core::{BridgeClient, ClientError, transport::UnixConnector};
 use kelpie_herdr::fake::FakeHerdr;
-use kelpie_proto::TranscriptItem;
+use kelpie_proto::{TranscriptBranch, TranscriptItem};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -67,6 +67,7 @@ async fn start(transcripts: impl FnOnce(PathBuf) -> TranscriptPolicy) -> Env {
             sessions: Default::default(),
             uploads: Default::default(),
             transcripts: transcripts(dir.path().join("claude")),
+            push: Default::default(),
         },
         shutdown.clone(),
     ));
@@ -102,7 +103,7 @@ fn status(e: ClientError) -> u16 {
 
 #[tokio::test]
 async fn a_conversation_is_read_and_then_followed_from_its_cursor() {
-    let env = start(TranscriptPolicy::with_claude_dir).await;
+    let env = start(|dir| TranscriptPolicy::disabled().with_claude_dir(dir)).await;
     assert!(
         env.client
             .info()
@@ -118,7 +119,7 @@ async fn a_conversation_is_read_and_then_followed_from_its_cursor() {
         assistant("On it."),
     ]);
 
-    let first = env.client.transcript("w1:p1", None).await.unwrap();
+    let first = env.client.transcript("w1:p1", None, None).await.unwrap();
     assert_eq!(
         (first.agent.as_str(), first.session.as_str()),
         ("claude", SESSION)
@@ -129,7 +130,7 @@ async fn a_conversation_is_read_and_then_followed_from_its_cursor() {
 
     let idle = env
         .client
-        .transcript("w1:p1", Some(&first.cursor))
+        .transcript("w1:p1", Some(&first.cursor), None)
         .await
         .unwrap();
     assert!(idle.items.is_empty() && !idle.reset);
@@ -138,7 +139,7 @@ async fn a_conversation_is_read_and_then_followed_from_its_cursor() {
     env.append(&[assistant("Done: **1 test** fixed.")]);
     let next = env
         .client
-        .transcript("w1:p1", Some(&first.cursor))
+        .transcript("w1:p1", Some(&first.cursor), None)
         .await
         .unwrap();
     assert!(!next.reset);
@@ -149,7 +150,11 @@ async fn a_conversation_is_read_and_then_followed_from_its_cursor() {
     // A cursor of another conversation (the agent was restarted or cleared) starts over.
     let other = env
         .client
-        .transcript("w1:p1", Some("ffffffff-0000-4000-8000-000000000000:10"))
+        .transcript(
+            "w1:p1",
+            Some("ffffffff-0000-4000-8000-000000000000:10"),
+            None,
+        )
         .await
         .unwrap();
     assert!(other.reset);
@@ -158,13 +163,18 @@ async fn a_conversation_is_read_and_then_followed_from_its_cursor() {
 
 #[tokio::test]
 async fn the_session_comes_from_a_reported_path_or_from_the_agents_process() {
-    let env = start(TranscriptPolicy::with_claude_dir).await;
+    let env = start(|dir| TranscriptPolicy::disabled().with_claude_dir(dir)).await;
     env.append(&[user("hello")]);
 
     // Nothing reported by herdr: Claude Code's own record of the pane's process (pid 100 in the
     // fake) names the session.
     assert_eq!(
-        status(env.client.transcript("w1:p1", None).await.unwrap_err()),
+        status(
+            env.client
+                .transcript("w1:p1", None, None)
+                .await
+                .unwrap_err()
+        ),
         404
     );
     let sessions = env.claude_dir().join("sessions");
@@ -176,7 +186,7 @@ async fn the_session_comes_from_a_reported_path_or_from_the_agents_process() {
     .unwrap();
     assert_eq!(
         env.client
-            .transcript("w1:p1", None)
+            .transcript("w1:p1", None, None)
             .await
             .unwrap()
             .items
@@ -190,22 +200,27 @@ async fn the_session_comes_from_a_reported_path_or_from_the_agents_process() {
     env.herdr
         .set_agent_session("w1:p1", "path", outside.to_str().unwrap());
     assert_eq!(
-        status(env.client.transcript("w1:p1", None).await.unwrap_err()),
+        status(
+            env.client
+                .transcript("w1:p1", None, None)
+                .await
+                .unwrap_err()
+        ),
         404
     );
     env.herdr
         .set_agent_session("w1:p1", "path", env.transcript_path().to_str().unwrap());
-    let read = env.client.transcript("w1:p1", None).await.unwrap();
+    let read = env.client.transcript("w1:p1", None, None).await.unwrap();
     assert_eq!(read.session, SESSION);
     assert_eq!(read.items.len(), 1);
 }
 
 #[tokio::test]
 async fn panes_without_a_readable_transcript_are_refused() {
-    let env = start(TranscriptPolicy::with_claude_dir).await;
+    let env = start(|dir| TranscriptPolicy::disabled().with_claude_dir(dir)).await;
     for pane in ["w1:p2", "w1:p3", "w9:p9"] {
         assert_eq!(
-            status(env.client.transcript(pane, None).await.unwrap_err()),
+            status(env.client.transcript(pane, None, None).await.unwrap_err()),
             404,
             "{pane}"
         );
@@ -216,9 +231,82 @@ async fn panes_without_a_readable_transcript_are_refused() {
     off.herdr.set_agent_session("w1:p1", "id", SESSION);
     off.append(&[user("hello")]);
     assert_eq!(
-        status(off.client.transcript("w1:p1", None).await.unwrap_err()),
+        status(
+            off.client
+                .transcript("w1:p1", None, None)
+                .await
+                .unwrap_err()
+        ),
         403
     );
     let info = off.client.info().await.unwrap();
     assert!(!info.capabilities.contains(&"transcripts".to_owned()));
+}
+
+#[tokio::test]
+async fn a_pi_session_is_read_with_its_branches() {
+    let env = start(|dir| TranscriptPolicy::disabled().with_pi_dir(dir.with_file_name("pi"))).await;
+    env.herdr.add_pane("w1:p4", "w1", Some("pi"), "idle");
+    let project = env
+        .dir
+        .path()
+        .join("pi")
+        .join("sessions")
+        .join("--work-api--");
+    fs::create_dir_all(&project).unwrap();
+    let file = project.join("2026-12-05T10-00-00-000Z_abc.jsonl");
+    let message = |id: &str, parent: Option<&str>, role: &str, text: &str| {
+        json!({"type": "message", "id": id, "parentId": parent,
+               "message": {"role": role, "content": [{"type": "text", "text": text}]}})
+    };
+    let lines = [
+        json!({"type": "session", "id": "abc", "cwd": "/work/api"}),
+        message("u1", None, "user", "one"),
+        message("a1", Some("u1"), "assistant", "first"),
+        message("u2", Some("a1"), "user", "old question"),
+        message("u3", Some("a1"), "user", "new question"),
+    ];
+    fs::write(&file, lines.map(|l| format!("{l}\n")).concat()).unwrap();
+    env.herdr
+        .set_agent_session("w1:p4", "path", file.to_str().unwrap());
+
+    let live = env.client.transcript("w1:p4", None, None).await.unwrap();
+    assert_eq!(live.agent, "pi");
+    assert!(live.live && live.reset);
+    assert_eq!(live.items.len(), 3);
+    assert_eq!(
+        live.branches,
+        [TranscriptBranch {
+            item_id: "u3:0".into(),
+            index: 1,
+            leaves: vec!["u2".into(), "u3".into()],
+        }]
+    );
+    let idle = env
+        .client
+        .transcript("w1:p4", Some(&live.cursor), None)
+        .await
+        .unwrap();
+    assert!(idle.items.is_empty() && !idle.reset);
+
+    let old = env
+        .client
+        .transcript("w1:p4", None, Some("u2"))
+        .await
+        .unwrap();
+    assert!(!old.live);
+    assert!(
+        matches!(old.items.last(), Some(TranscriptItem::User { text, .. }) if text == "old question")
+    );
+
+    // Claude Code's transcripts are not configured in this bridge.
+    assert_eq!(
+        status(
+            env.client
+                .transcript("w1:p1", None, None)
+                .await
+                .unwrap_err()
+        ),
+        404
+    );
 }

@@ -29,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -47,6 +49,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.iamwehi.kelpie.R
 import io.github.iamwehi.kelpie.data.HostsRepository
 import io.github.iamwehi.kelpie.data.UiPreferences
+import io.github.iamwehi.kelpie.push.Notifier
 import io.github.iamwehi.kelpie.ui.StatusChip
 import io.github.iamwehi.kelpie.ui.theme.LocalKelpieColors
 import io.github.iamwehi.kelpie.ui.theme.MetaStyle
@@ -81,6 +84,14 @@ fun AgentScreen(
     var preferTerminal by rememberSaveable { mutableStateOf(false) }
     val showChat = chat.available && !preferTerminal
     LaunchedEffect(vm) { vm.poll(intervalMs = 2_000) }
+    // While this agent is on screen its notification is redundant.
+    val context = LocalContext.current
+    DisposableEffect(hostId, paneId) {
+        val shown = hostId to paneId
+        Notifier.viewing = shown
+        Notifier(context).cancel(hostId, paneId)
+        onDispose { if (Notifier.viewing == shown) Notifier.viewing = null }
+    }
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(vm) { vm.closed.collect { onClosed() } }
     var menuOpen by remember { mutableStateOf(false) }

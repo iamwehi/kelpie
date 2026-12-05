@@ -10,7 +10,10 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import io.github.iamwehi.kelpie.data.DeviceKeyStore
 import io.github.iamwehi.kelpie.data.HostStore
 import io.github.iamwehi.kelpie.data.HostsRepository
+import io.github.iamwehi.kelpie.data.PushEndpoints
 import io.github.iamwehi.kelpie.data.UiPreferences
+import io.github.iamwehi.kelpie.push.Notifier
+import io.github.iamwehi.kelpie.push.PushController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 
@@ -21,6 +24,8 @@ class KelpieApplication : Application() {
         private set
     lateinit var preferences: UiPreferences
         private set
+    lateinit var push: PushController
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -29,8 +34,12 @@ class KelpieApplication : Application() {
         // and already public.
         val deviceId = key.fingerprint.removePrefix("SHA256:").take(16)
         preferences = UiPreferences(kelpieStore)
-        hosts = HostsRepository(HostStore(kelpieStore), key, deviceId, CoroutineScope(SupervisorJob()))
-        // Connect only while the app is visible; push covers the background (M4).
+        val scope = CoroutineScope(SupervisorJob())
+        val endpoints = PushEndpoints(kelpieStore)
+        hosts = HostsRepository(HostStore(kelpieStore), key, deviceId, scope, endpoints)
+        Notifier.createChannels(this)
+        push = PushController(this, hosts, endpoints, scope)
+        // Connect only while the app is visible; push notifications cover the background.
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) = hosts.start()

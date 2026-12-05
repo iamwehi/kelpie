@@ -87,6 +87,7 @@ impl Bridge {
                 sessions: Default::default(),
                 uploads: Default::default(),
                 transcripts: Default::default(),
+                push: Default::default(),
             },
             shutdown.clone(),
         ));
@@ -248,6 +249,7 @@ async fn refuses_a_different_bridge_and_recovers_when_a_bridge_returns() {
             sessions: Default::default(),
             uploads: Default::default(),
             transcripts: Default::default(),
+            push: Default::default(),
         },
         shutdown.clone(),
     ));

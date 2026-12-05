@@ -39,6 +39,7 @@ impl Env {
             sessions: Default::default(),
             uploads: Default::default(),
             transcripts: Default::default(),
+            push: Default::default(),
         };
         let shutdown = CancellationToken::new();
         let bridge = tokio::spawn(kelpie_bridge::run(options, shutdown.clone()));

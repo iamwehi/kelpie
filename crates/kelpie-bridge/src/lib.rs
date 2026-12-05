@@ -5,6 +5,7 @@ pub mod config;
 pub mod devices;
 mod events;
 pub mod pair;
+pub mod push;
 mod server;
 pub mod sessions;
 mod state;

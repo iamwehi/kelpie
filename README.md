@@ -77,8 +77,12 @@ enabled = true
 max_mb = 25
 ```
 
-For Claude Code the app shows the conversation as messages instead of terminal text: the bridge
-reads the transcript Claude Code keeps under `~/.claude/projects`. Other agents, and anything the
+For Claude Code, Codex, pi, opencode and Hermes the app shows the conversation as messages
+instead of terminal text: the bridge reads the record each agent keeps of it
+(`~/.claude/projects`, `~/.codex/sessions`, `~/.pi/agent/sessions`, opencode's and Hermes'
+databases). Codex, pi, opencode and Hermes need herdr's
+integration for the agent installed (`herdr integration`), which tells herdr the session. Where a
+pi conversation was branched, a switcher shows the other branches. Other agents, and anything the
 bridge cannot read, show the terminal as before, and a button in the agent's screen switches
 between the two. To keep the bridge from reading transcripts:
 
@@ -86,6 +90,25 @@ between the two. To keep the bridge from reading transcripts:
 [transcripts]
 enabled = false
 ```
+
+Notifications use [UnifiedPush](https://unifiedpush.org): install a distributor app such as
+[ntfy](https://f-droid.org/packages/io.heckel.ntfy/) on the phone, and the app registers with
+every host that offers push (Settings › Notifications shows each host and can send a test). Each
+host keeps one endpoint per phone, so several phones are notified side by side. Messages are
+encrypted for the phone (RFC 8291), so the push server cannot read them. A host notifies when an
+agent needs you, fails or finishes, once that has lasted a few seconds:
+
+```toml
+[push]
+enabled = true
+notify = ["blocked", "error", "done"]
+debounce_secs = 5
+excerpt = true          # include the last lines of a blocked agent's screen
+allow_http = false      # true to accept http:// endpoints, e.g. ntfy on the local network
+# contact = "mailto:you@example.org"   # VAPID contact some push services ask for
+```
+
+The host's push key and the phones' endpoints are kept in `push.json` next to `config.toml`.
 
 No real agent handy? Run `tools/demo-agent/demo-agent.sh` in a herdr pane: it works for a few
 seconds, then waits for a y/n answer. `tools/test-host` builds a Linux container with sshd, herdr

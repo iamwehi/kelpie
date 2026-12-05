@@ -15,6 +15,7 @@ camera = "1.7.0"
 zxing-cpp = "3.2.1"
 kotlinx-serialization = "1.13.0"
 coroutines = "1.11.0"
+unifiedpush = "3.3.6"
 junit = "4.13.2"
 
 [libraries]
@@ -39,6 +40,7 @@ camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = 
 camera-compose = { module = "androidx.camera:camera-compose", version.ref = "camera" }
 zxing-cpp = { module = "io.github.zxing-cpp:android", version.ref = "zxing-cpp" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
+unifiedpush-connector = { module = "org.unifiedpush.android:connector", version.ref = "unifiedpush" }
 coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 junit = { module = "junit:junit", version.ref = "junit" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }

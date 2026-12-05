@@ -158,6 +158,11 @@ impl Store {
         }
     }
 
+    /// One agent as clients see it now.
+    pub(crate) fn agent(&self, pane_id: &str) -> Option<Agent> {
+        self.lock().published.get(pane_id).cloned()
+    }
+
     pub(crate) fn herdr(&self) -> HerdrStatus {
         self.lock().herdr.clone()
     }

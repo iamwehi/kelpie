@@ -414,7 +414,7 @@ pub enum PushNotice {
     Agent {
         host_id: String,
         host_label: String,
-        agent: Agent,
+        agent: Box<Agent>,
         /// The last lines of the agent's screen, for blocked agents.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         excerpt: Option<String>,
@@ -552,7 +552,7 @@ mod tests {
         let notice = PushNotice::Agent {
             host_id: "h".into(),
             host_label: "box".into(),
-            agent: agent(),
+            agent: Box::new(agent()),
             excerpt: None,
         };
         let json = serde_json::to_string(&notice).unwrap();
