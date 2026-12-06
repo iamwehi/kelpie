@@ -20,6 +20,12 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/** The session kind of a plain shell (no agent), as bridges name it. */
+const val SHELL = "shell"
+
+/** Of what a bridge [offered], the agents, and whether it can start a plain shell. */
+fun splitShell(offered: List<String>): Pair<List<String>, Boolean> = offered.filter { it != SHELL } to (SHELL in offered)
+
 /** A host that can start sessions now. */
 data class SessionHost(val id: String, val label: String)
 
@@ -32,6 +38,8 @@ sealed interface OptionsState {
         val agents: List<String>,
         val directories: List<String>,
         val workspaces: List<WorkspaceRecord>,
+        /** The host can start a plain shell. */
+        val shell: Boolean = false,
     ) : OptionsState
 }
 
@@ -46,6 +54,8 @@ data class NewSessionState(
     val starting: Boolean = false,
     val error: String? = null,
 ) {
+    val shell: Boolean get() = agent == SHELL
+
     val canStart: Boolean
         get() = !starting && hostId != null && agent != null && directory.isNotBlank() &&
             options is OptionsState.Loaded
@@ -144,13 +154,15 @@ class NewSessionViewModel(
 
     private suspend fun applyOptions(hostId: String, options: SessionOptionsRecord) {
         val (lastAgent, lastDir) = preferences.lastSession(hostId)
-        val agents = orderAgents(options.agents, repository.agents.value, hostId)
+        val (offered, shell) = splitShell(options.agents)
+        val agents = orderAgents(offered, repository.agents.value, hostId)
         val dirs = options.directories.map { abbreviate(it, options.home) }
         form.update {
             if (it.hostId != hostId) return@update it
             it.copy(
-                options = OptionsState.Loaded(agents, dirs, options.workspaces),
-                agent = lastAgent?.takeIf { a -> a in agents } ?: agents.firstOrNull(),
+                options = OptionsState.Loaded(agents, dirs, options.workspaces, shell),
+                agent = lastAgent?.takeIf { a -> a in agents || (shell && a == SHELL) }
+                    ?: agents.firstOrNull() ?: SHELL.takeIf { shell },
                 directory = lastDir ?: dirs.firstOrNull().orEmpty(),
                 workspaceId = null,
             )
@@ -172,11 +184,12 @@ class NewSessionViewModel(
         form.update { it.copy(starting = true, error = null) }
         viewModelScope.launch {
             try {
-                val prompt = f.prompt.trim().ifEmpty { null }
+                // A shell takes no first message.
+                val prompt = f.prompt.trim().ifEmpty { null }?.takeIf { agent != SHELL }
                 val started = repository.startSession(hostId, agent, f.directory.trim(), f.workspaceId, prompt)
                 preferences.rememberSession(hostId, agent, f.directory.trim())
                 val draft = prompt?.takeIf { !started.prompted }
-                events.send(StartedSession(hostId, started.paneId, draft))
+                events.send(StartedSession(hostId, started.paneId, draft, shell = agent == SHELL))
             } catch (e: KelpieException) {
                 form.update { it.copy(starting = false, error = e.message ?: e.toString()) }
             }

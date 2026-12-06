@@ -173,7 +173,8 @@ pub struct SessionsConfig {
     /// Whether the app may start agents in new herdr workspaces or tabs.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Agents the app may start. Default: every agent herdr can start.
+    /// Agents the app may start (`shell`: a plain shell). Default: every agent herdr can start,
+    /// and a plain shell. Either way the app is offered only the agents installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<Vec<String>>,
 }

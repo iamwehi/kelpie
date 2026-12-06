@@ -499,7 +499,7 @@ async fn start_session(
     body: Result<Json<NewSession>, JsonRejection>,
 ) -> Result<(StatusCode, Json<SessionStarted>), ApiError> {
     let Json(request) = body.map_err(|e| ApiError::new(e.status(), e.body_text()))?;
-    let started = sessions::start(&state.herdr, &state.sessions, request).await?;
+    let started = sessions::start(&state.herdr, &state.sessions, &state.store, request).await?;
     Ok((StatusCode::CREATED, Json(started)))
 }
 
@@ -508,7 +508,7 @@ async fn close_pane(
     State(state): State<AppState>,
     Path(pane_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    sessions::close(&state.herdr, &pane_id).await?;
+    sessions::close(&state.herdr, &state.store, &pane_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

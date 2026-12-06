@@ -64,6 +64,7 @@ import io.github.iamwehi.kelpie.ui.SectionLabel
 import io.github.iamwehi.kelpie.ui.StatusIndicator
 import io.github.iamwehi.kelpie.ui.Tone
 import io.github.iamwehi.kelpie.ui.color
+import io.github.iamwehi.kelpie.ui.session.SHELL
 import io.github.iamwehi.kelpie.ui.since
 import io.github.iamwehi.kelpie.ui.statusLabel
 import io.github.iamwehi.kelpie.ui.theme.LocalKelpieColors
@@ -584,7 +585,7 @@ private fun AgentCard(
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
-                    stringResource(statusLabel(agent.status)),
+                    if (agent.agent == SHELL) stringResource(R.string.session_terminal) else stringResource(statusLabel(agent.status)),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = color,

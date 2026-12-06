@@ -240,7 +240,8 @@ pub struct PaneInput {
 /// `GET /v1/sessions/options`: what the app can offer when starting a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionOptions {
-    /// Agent kinds this bridge may start, in herdr's names (`claude`, `codex`, ...).
+    /// Agent kinds this bridge may start, in herdr's names (`claude`, `codex`, ...), that are
+    /// installed on the host; and [`SHELL`] when it may start a plain shell.
     pub agents: Vec<String>,
     /// Suggested working directories (absolute), most relevant first.
     pub directories: Vec<String>,
@@ -256,10 +257,14 @@ pub struct WorkspaceRef {
     pub label: String,
 }
 
+/// The session kind of a plain shell: a terminal with no agent in it. It takes no first prompt,
+/// and shows in the agent list (with this kind) until it ends.
+pub const SHELL: &str = "shell";
+
 /// Body of `POST /v1/sessions`: start `agent` in `cwd`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewSession {
-    /// Agent kind, one of [`SessionOptions::agents`].
+    /// Agent kind, one of [`SessionOptions::agents`] ([`SHELL`] for a plain shell).
     pub agent: String,
     /// Working directory: absolute, or starting with `~`.
     pub cwd: String,

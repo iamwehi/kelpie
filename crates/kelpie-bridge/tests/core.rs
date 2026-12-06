@@ -355,8 +355,8 @@ async fn sessions_start_agents_in_the_apps_spaces() {
     let cwd = project.path().to_string_lossy().into_owned();
 
     let options = env.client.session_options().await.unwrap();
-    assert!(options.agents.iter().any(|a| a == "claude"));
-    assert!(!options.agents.iter().any(|a| a == "letta"));
+    // The agents installed (the app's shell finds them), and a plain shell.
+    assert_eq!(options.agents, ["claude", "codex", "shell"]);
     assert!(options.directories.contains(&"/work".to_owned()));
     let spaces: Vec<(&str, &str)> = options
         .workspaces
@@ -445,6 +445,39 @@ async fn sessions_start_agents_in_the_apps_spaces() {
         404
     );
     assert_eq!(env.core().calls("terminal.run").len(), 2);
+
+    // A plain shell: the user's shell alone, labelled so it lists and can be closed.
+    let started = env
+        .client
+        .start_session(&NewSession {
+            agent: "shell".into(),
+            cwd: cwd.clone(),
+            workspace_id: Some("sp2".into()),
+            prompt: None,
+        })
+        .await
+        .unwrap();
+    assert!(started.ready && !started.prompted);
+    assert_eq!(started.workspace_id, "sp2");
+    let run = &env.core().calls("terminal.run")[2];
+    assert_eq!(run["labels"]["kelpie.session"], json!("shell"));
+    assert_eq!(run["labels"]["herdr.space"], json!("sp2"));
+    assert!(run["argv"].as_array().unwrap().len() <= 2, "{run}");
+    for _ in 0..100 {
+        if env.agent(&started.pane_id).await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        env.agent(&started.pane_id).await.unwrap().agent.as_deref(),
+        Some("shell")
+    );
+    env.client.close(&started.pane_id).await.unwrap();
+    assert_eq!(
+        env.core().calls("terminal.kill").last().unwrap()["terminal"],
+        json!(started.pane_id)
+    );
 }
 
 #[tokio::test]

@@ -111,7 +111,11 @@
     <string name="new_session">New session</string>
     <string name="new_session_no_hosts">No connected host can start sessions. Hosts need kelpie-bridge with sessions enabled (the default).</string>
     <string name="host">Host</string>
-    <string name="agent">Agent</string>
+    <string name="agent">Run</string>
+    <!-- A plain shell, offered next to the agents in the new session form. -->
+    <string name="session_terminal">Terminal</string>
+    <string name="open_terminal">Open terminal</string>
+    <string name="opening_terminal">Opening terminal…</string>
     <string name="more_agents">More agents</string>
     <string name="directory">Directory</string>
     <string name="open_in">Open in</string>
@@ -126,6 +130,7 @@
 
     <string name="close_session">Close session</string>
     <string name="close_session_title">Close %1$s?</string>
+    <string name="close_shell_text">The shell and whatever runs in it are ended, and its pane closed, with its tab or workspace if nothing else is open there.</string>
     <string name="close_session_text">The agent is stopped and its pane closed, with its tab or workspace if nothing else is open there. Anything it has not saved is lost.</string>
 
     <string name="settings_appearance">Appearance</string>

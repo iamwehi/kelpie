@@ -37,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -50,8 +51,11 @@ import io.github.iamwehi.kelpie.ui.theme.LocalKelpieColors
 import io.github.iamwehi.kelpie.ui.theme.MetaStyle
 import io.github.iamwehi.kelpie.ui.theme.Mono
 
-/** Where a started session went, and the prompt left to send if the agent was not ready. */
-data class StartedSession(val hostId: String, val paneId: String, val draft: String?)
+/**
+ * Where a started session went, and the prompt left to send if the agent was not ready; [shell]
+ * when it is a plain shell, best used in the terminal.
+ */
+data class StartedSession(val hostId: String, val paneId: String, val draft: String?, val shell: Boolean = false)
 
 /** Agents shown before "More agents". */
 private const val FEATURED_AGENTS = 6
@@ -113,9 +117,21 @@ fun NewSessionScreen(
                 is OptionsState.Loaded -> {
                     Section(stringResource(R.string.agent))
                     val shown = if (allAgents) options.agents else options.agents.take(FEATURED_AGENTS).let {
-                        if (state.agent != null && state.agent !in it) it + state.agent!! else it
+                        val agent = state.agent
+                        if (agent != null && agent != SHELL && agent !in it) it + agent else it
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (options.shell) {
+                            FilterChip(
+                                selected = state.shell,
+                                onClick = { vm.selectAgent(SHELL) },
+                                label = { Text(stringResource(R.string.session_terminal)) },
+                                leadingIcon = {
+                                    Icon(painterResource(R.drawable.ic_terminal), contentDescription = null, Modifier.size(18.dp))
+                                },
+                                enabled = enabled,
+                            )
+                        }
                         shown.forEach { agent ->
                             FilterChip(
                                 selected = agent == state.agent,
@@ -183,16 +199,18 @@ fun NewSessionScreen(
                         }
                     }
 
-                    Section(stringResource(R.string.first_message))
-                    OutlinedTextField(
-                        value = state.prompt,
-                        onValueChange = vm::setPrompt,
-                        placeholder = { Text(stringResource(R.string.first_message_hint)) },
-                        enabled = enabled,
-                        minLines = 3,
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    if (!state.shell) {
+                        Section(stringResource(R.string.first_message))
+                        OutlinedTextField(
+                            value = state.prompt,
+                            onValueChange = vm::setPrompt,
+                            placeholder = { Text(stringResource(R.string.first_message_hint)) },
+                            enabled = enabled,
+                            minLines = 3,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
 
                     state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     val colors = LocalKelpieColors.current
@@ -205,9 +223,21 @@ fun NewSessionScreen(
                         if (state.starting) {
                             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(12.dp))
-                            Text(stringResource(R.string.starting_agent, state.agent.orEmpty()))
+                            Text(
+                                if (state.shell) {
+                                    stringResource(R.string.opening_terminal)
+                                } else {
+                                    stringResource(R.string.starting_agent, state.agent.orEmpty())
+                                },
+                            )
                         } else {
-                            Text(state.agent?.let { stringResource(R.string.start_agent, it) } ?: stringResource(R.string.start))
+                            Text(
+                                when {
+                                    state.shell -> stringResource(R.string.open_terminal)
+                                    state.agent != null -> stringResource(R.string.start_agent, state.agent!!)
+                                    else -> stringResource(R.string.start)
+                                },
+                            )
                         }
                     }
                 }

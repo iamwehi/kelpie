@@ -81,15 +81,21 @@ whether it answers.
 
 The app's "+" starts a new agent session on a host: a new herdr workspace (or a tab in an existing
 one; on herdr-core a space or tab in the desktop app) in a directory you pick, with an optional
-first message. "Close session" in an agent's menu
-stops it and closes its pane (and its tab or workspace, if nothing else is open there). To turn
-starting sessions off or limit the agents, edit the bridge's `config.toml`:
+first message. It offers only the agents installed on the host: those the user's shell finds
+(checked again after a minute). "Terminal" opens a plain shell there instead, straight into the
+live terminal; it is listed with the agents until it ends. "Close session" in an agent's menu
+stops it and closes its pane (and its tab or workspace, if nothing else is open there); shells
+started from the app close the same way, other shells cannot be closed from the phone. To turn
+starting sessions off or limit what can be started, edit the bridge's `config.toml`:
 
 ```toml
 [sessions]
 enabled = true
-agents = ["claude", "codex"]    # default: every agent the backend can start
+agents = ["claude", "codex", "shell"]   # default: every agent the backend can start, and a shell
 ```
+
+On herdr the bridge remembers which shells it started only while it runs: after a restart they
+stay open but leave the app's list. On herdr-core they carry a `kelpie.session` label and stay.
 
 The paperclip next to the reply field sends an image or file to the host and puts its path there
 into your reply, for the agent to read. Files travel in 1 MiB chunks, resuming where they stopped

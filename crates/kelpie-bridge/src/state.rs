@@ -10,7 +10,7 @@ use std::{
 };
 
 use kelpie_herdr::generated::{event, subscription_event, success_response};
-use kelpie_proto::{Agent, AgentList, AgentRemoved, AgentStatus, Event, HerdrStatus};
+use kelpie_proto::{Agent, AgentList, AgentRemoved, AgentStatus, Event, HerdrStatus, SHELL};
 
 use crate::events::{EventLog, Subscription};
 
@@ -135,6 +135,9 @@ struct Inner {
     panes: HashMap<String, PaneRecord>,
     herdr: HerdrStatus,
     published: HashMap<String, Agent>,
+    /// Plain shells started from the app (herdr gives no way to mark them), listed as agents
+    /// of kind [`SHELL`]; `true` once the pane has been seen, so a mark goes with its pane.
+    shells: HashMap<String, bool>,
     log: EventLog,
 }
 
@@ -163,6 +166,7 @@ impl Store {
                     server: None,
                 },
                 published: HashMap::new(),
+                shells: HashMap::new(),
                 log: EventLog::new(event_capacity),
             }),
             clock,
@@ -220,6 +224,19 @@ impl Store {
             .filter(|p| p.facts.agent.is_some())
             .map(|p| p.facts.pane_id.clone())
             .collect()
+    }
+
+    /// Lists the plain shell in `pane_id`, started from the app, as an agent of kind [`SHELL`]
+    /// until its pane goes (the pane may not be known yet).
+    pub(crate) fn mark_shell(&self, pane_id: &str) {
+        let mut inner = self.lock();
+        inner.shells.insert(pane_id.to_owned(), false);
+        publish(&mut inner);
+    }
+
+    /// Whether `pane_id` holds a shell started from the app.
+    pub(crate) fn is_shell(&self, pane_id: &str) -> bool {
+        self.lock().shells.contains_key(pane_id)
     }
 
     pub(crate) fn has_pane(&self, pane_id: &str) -> bool {
@@ -550,6 +567,10 @@ fn merge(previous: Option<PaneRecord>, mut facts: PaneFacts, now: u64) -> PaneRe
 
 fn render(inner: &Inner, pane: &PaneRecord) -> Agent {
     let f = &pane.facts;
+    let shell = inner
+        .shells
+        .contains_key(&f.pane_id)
+        .then(|| SHELL.to_owned());
     Agent {
         pane_id: f.pane_id.clone(),
         terminal_id: f.terminal_id.clone(),
@@ -569,17 +590,23 @@ fn render(inner: &Inner, pane: &PaneRecord) -> Agent {
         agent: f
             .agent
             .clone()
-            .or_else(|| pane.errored.then(|| pane.last_agent.clone()).flatten()),
+            .or_else(|| pane.errored.then(|| pane.last_agent.clone()).flatten())
+            .or(shell),
         status: pane.effective_status(),
         status_since_ms: pane.status_since_ms,
     }
 }
 
 fn publish(inner: &mut Inner) {
+    let Inner { shells, panes, .. } = inner;
+    shells.retain(|id, seen| {
+        *seen |= panes.contains_key(id);
+        !*seen || panes.contains_key(id)
+    });
     let current: HashMap<String, Agent> = inner
         .panes
         .values()
-        .filter(|p| p.is_agent())
+        .filter(|p| p.is_agent() || inner.shells.contains_key(&p.facts.pane_id))
         .map(|p| (p.facts.pane_id.clone(), render(inner, p)))
         .collect();
     let mut removed: Vec<&String> = inner

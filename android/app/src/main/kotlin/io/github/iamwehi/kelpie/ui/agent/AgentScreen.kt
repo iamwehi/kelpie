@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.iamwehi.kelpie.R
+import io.github.iamwehi.kelpie.ui.session.SHELL
 import io.github.iamwehi.kelpie.data.HostsRepository
 import io.github.iamwehi.kelpie.data.UiPreferences
 import io.github.iamwehi.kelpie.push.Notifier
@@ -123,7 +124,8 @@ fun AgentScreen(
                     }
                 },
                 actions = {
-                    state.agent?.let { StatusChip(it.status, Modifier.padding(end = 4.dp)) }
+                    // A plain shell has no status to tell.
+                    state.agent?.takeIf { it.agent != SHELL }?.let { StatusChip(it.status, Modifier.padding(end = 4.dp)) }
                     if (chat.available) {
                         IconButton(onClick = { preferTerminal = !preferTerminal }) {
                             Icon(
@@ -195,7 +197,9 @@ fun AgentScreen(
         AlertDialog(
             onDismissRequest = { confirming = false },
             title = { Text(stringResource(R.string.close_session_title, name)) },
-            text = { Text(stringResource(R.string.close_session_text)) },
+            text = {
+                Text(stringResource(if (state.agent?.agent == SHELL) R.string.close_shell_text else R.string.close_session_text))
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirming = false

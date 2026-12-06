@@ -5,38 +5,62 @@
 //! the agents herdr supports. The app can only pick from that fixed list, never a command line.
 //! Closing removes the agent's pane, and with it its tab or workspace when nothing else is there.
 //! On herdr-core the same happens in the desktop app's spaces and tabs (see [`crate::sessions_core`]).
+//!
+//! A session can also be a plain shell ([`SHELL`]): the new pane's shell, left as it is. The app
+//! lists it (and can close it) like an agent until it ends. The form offers only the agents whose
+//! command the user's shell finds.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use kelpie_herdr::{
     CallError, Client, Created, hc,
     launch::{self, AGENT_KINDS, StartError, Started, Timing},
 };
-use kelpie_proto::{MAX_INPUT_TEXT, NewSession, SessionOptions, SessionStarted, WorkspaceRef};
+use kelpie_proto::{
+    MAX_INPUT_TEXT, NewSession, SHELL, SessionOptions, SessionStarted, WorkspaceRef,
+};
 use rand::RngExt;
 
 use crate::{
     backend::{Backend, BackendError},
     config::SessionsConfig,
-    sessions_core::{self, CORE_AGENTS},
+    sessions_core::{self, CHECK_WITHIN, CORE_AGENTS, is_posix_shell, shell_flags, user_shell},
+    state::Store,
 };
 
 pub(crate) const MAX_DIRECTORIES: usize = 12;
 
+/// How long the agents found installed are trusted before looking again.
+const INSTALLED_FOR: Duration = Duration::from_secs(60);
+
 /// Which agents the app may start; none means sessions are off.
 #[derive(Debug, Clone)]
 pub struct SessionPolicy {
-    /// `None`: every agent the backend can start.
+    /// `None`: every agent the backend can start, and a plain shell.
     agents: Option<Vec<String>>,
     timing: Timing,
+    /// Agents taken as installed without looking (tests); `None`: ask the user's shell.
+    installed: Option<Vec<String>>,
+    /// What the user's shell last found, and when.
+    found: Arc<Mutex<Option<Found>>>,
 }
 
+/// Agents found installed, and when.
+type Found = (Instant, Vec<String>);
+
 impl Default for SessionPolicy {
-    /// Every agent the backend can start.
+    /// Every agent the backend can start, and a plain shell.
     fn default() -> Self {
         Self {
             agents: None,
             timing: Timing::default(),
+            installed: None,
+            found: Arc::default(),
         }
     }
 }
@@ -64,16 +88,27 @@ impl SessionPolicy {
         Self { timing, ..self }
     }
 
+    /// The same policy, taking exactly `agents` as installed instead of asking the user's shell
+    /// (tests: what is installed where they run does not matter).
+    pub fn with_installed<S: Into<String>>(self, agents: impl IntoIterator<Item = S>) -> Self {
+        Self {
+            installed: Some(agents.into_iter().map(Into::into).collect()),
+            ..self
+        }
+    }
+
     pub fn enabled(&self) -> bool {
         self.agents.as_ref().is_none_or(|a| !a.is_empty())
     }
 
-    /// The agents the app may start on `backend`.
+    /// The agents the app may start on `backend` (and [`SHELL`] when it may start a shell),
+    /// installed or not.
     pub(crate) fn agents(&self, backend: &Backend) -> Vec<String> {
-        let supported: Vec<&str> = match backend {
+        let mut supported: Vec<&str> = match backend {
             Backend::Herdr(_) => AGENT_KINDS.to_vec(),
             Backend::Core(_) => CORE_AGENTS.iter().map(|(name, _)| *name).collect(),
         };
+        supported.push(SHELL);
         match &self.agents {
             Some(agents) => agents
                 .iter()
@@ -83,6 +118,97 @@ impl SessionPolicy {
             None => supported.into_iter().map(str::to_owned).collect(),
         }
     }
+
+    /// Of `agents`, the shell and the agents whose command the user's shell finds. When it
+    /// cannot tell, all of them.
+    async fn installed(&self, backend: &Backend, agents: Vec<String>) -> Vec<String> {
+        let found = match &self.installed {
+            Some(fixed) => fixed.clone(),
+            None => match self.found_lately() {
+                Some(found) => found,
+                None => {
+                    let programs: Vec<String> =
+                        agents.iter().filter(|a| *a != SHELL).cloned().collect();
+                    let found = match backend {
+                        // herdr runs an agent kind as the program of that name.
+                        Backend::Herdr(_) => found_locally(&programs).await,
+                        Backend::Core(core) => sessions_core::installed(core, &programs).await,
+                    };
+                    let Some(found) = found else {
+                        return agents;
+                    };
+                    *self.found.lock().expect("poisoned") = Some((Instant::now(), found.clone()));
+                    found
+                }
+            },
+        };
+        agents
+            .into_iter()
+            .filter(|a| a == SHELL || found.contains(a))
+            .collect()
+    }
+
+    fn found_lately(&self) -> Option<Vec<String>> {
+        let found = self.found.lock().expect("poisoned");
+        found
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < INSTALLED_FOR)
+            .map(|(_, agents)| agents.clone())
+    }
+
+    /// Looks again next time (an agent turned out not to be installed).
+    fn forget_found(&self) {
+        *self.found.lock().expect("poisoned") = None;
+    }
+}
+
+/// Printed before each program the user's shell finds.
+const FOUND_MARK: &str = "kelpie-found:";
+
+/// Of `programs`, those the user's shell finds (as a herdr pane's shell would); `None` when the
+/// shell did not answer.
+async fn found_locally(programs: &[String]) -> Option<Vec<String>> {
+    if programs.is_empty() {
+        return Some(Vec::new());
+    }
+    let shell = user_shell();
+    let (shell, flags) = if is_posix_shell(&shell) {
+        (shell, shell_flags().0)
+    } else {
+        ("/bin/sh".to_owned(), "-c")
+    };
+    let script = format!(
+        r#"for p; do command -v "$p" >/dev/null 2>&1 && printf '{FOUND_MARK}%s\n' "$p"; done"#
+    );
+    let run = tokio::process::Command::new(&shell)
+        .arg(flags)
+        .arg(script)
+        .arg(&shell)
+        .args(programs)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let output = match tokio::time::timeout(CHECK_WITHIN, run).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "could not ask the shell which agents are installed");
+            return None;
+        }
+        Err(_) => {
+            tracing::warn!("the shell took too long to say which agents are installed");
+            return None;
+        }
+    };
+    // An interactive shell may print more (a greeting); only the marked lines count.
+    Some(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix(FOUND_MARK))
+            .filter(|p| programs.iter().any(|q| q == p))
+            .map(str::to_owned)
+            .collect(),
+    )
 }
 
 /// Why a session could not be started.
@@ -130,7 +256,7 @@ pub(crate) async fn options(
     if !policy.enabled() {
         return Err(SessionError::Disabled);
     }
-    let agents = policy.agents(backend);
+    let agents = policy.installed(backend, policy.agents(backend)).await;
     match backend {
         Backend::Herdr(herdr) => herdr_options(herdr, agents).await,
         Backend::Core(core) => sessions_core::options(core, agents).await,
@@ -175,9 +301,11 @@ async fn herdr_options(
 }
 
 /// Creates the workspace or tab, starts the agent and sends the first prompt when it is ready.
+/// A plain shell ([`SHELL`]) is the new pane's shell, marked in `store` (on herdr) to list it.
 pub(crate) async fn start(
     backend: &Backend,
     policy: &SessionPolicy,
+    store: &Store,
     request: NewSession,
 ) -> Result<SessionStarted, SessionError> {
     if !policy.enabled() {
@@ -185,6 +313,10 @@ pub(crate) async fn start(
     }
     if !policy.agents(backend).contains(&request.agent) {
         return Err(SessionError::AgentNotAllowed(request.agent));
+    }
+    if request.agent == SHELL {
+        let cwd = resolve_directory(&request.cwd, &home_dir())?;
+        return start_shell(backend, store, &cwd, request.workspace_id.as_deref()).await;
     }
     let prompt = request.prompt.clone().filter(|p| !p.trim().is_empty());
     if prompt.as_ref().is_some_and(|p| p.len() > MAX_INPUT_TEXT) {
@@ -195,7 +327,7 @@ pub(crate) async fn start(
     let herdr = match backend {
         Backend::Herdr(herdr) => herdr,
         Backend::Core(core) => {
-            return sessions_core::start(
+            let started = sessions_core::start(
                 core,
                 &request.agent,
                 &cwd_text,
@@ -204,19 +336,14 @@ pub(crate) async fn start(
                 policy.timing.ready,
             )
             .await;
+            if matches!(started, Err(SessionError::NotInstalled(_))) {
+                policy.forget_found();
+            }
+            return started;
         }
     };
 
-    let created = match &request.workspace_id {
-        Some(workspace) => herdr
-            .tab_create(workspace, &cwd_text, &request.agent)
-            .await
-            .map_err(|e| match e {
-                CallError::Herdr(h) if h.code == "workspace_not_found" => SessionError::NoWorkspace,
-                e => e.into(),
-            })?,
-        None => herdr.workspace_create(&cwd_text, &label_for(&cwd)).await?,
-    };
+    let created = create(herdr, &cwd, request.workspace_id.as_deref(), &request.agent).await?;
 
     let name = format!("{}-{:04x}", request.agent, rand::rng().random::<u16>());
     let started = match launch::start(
@@ -233,6 +360,9 @@ pub(crate) async fn start(
         Err(StartError::TimedOut { .. }) => None,
         Err(e) => {
             discard(herdr, request.workspace_id.is_some(), &created).await;
+            if matches!(e, StartError::NotLaunched { .. }) {
+                policy.forget_found();
+            }
             return Err(SessionError::Start(e));
         }
     };
@@ -254,6 +384,49 @@ pub(crate) async fn start(
     })
 }
 
+/// A new tab in `workspace` (labelled `label`), or a new workspace named after `cwd`.
+async fn create(
+    herdr: &Client,
+    cwd: &Path,
+    workspace: Option<&str>,
+    label: &str,
+) -> Result<Created, SessionError> {
+    let cwd_text = cwd.to_string_lossy();
+    Ok(match workspace {
+        Some(workspace) => herdr
+            .tab_create(workspace, &cwd_text, label)
+            .await
+            .map_err(|e| match e {
+                CallError::Herdr(h) if h.code == "workspace_not_found" => SessionError::NoWorkspace,
+                e => e.into(),
+            })?,
+        None => herdr.workspace_create(&cwd_text, &label_for(cwd)).await?,
+    })
+}
+
+async fn start_shell(
+    backend: &Backend,
+    store: &Store,
+    cwd: &Path,
+    workspace: Option<&str>,
+) -> Result<SessionStarted, SessionError> {
+    let herdr = match backend {
+        Backend::Herdr(herdr) => herdr,
+        Backend::Core(core) => {
+            return sessions_core::start_shell(core, &cwd.to_string_lossy(), workspace).await;
+        }
+    };
+    let created = create(herdr, cwd, workspace, SHELL).await?;
+    store.mark_shell(&created.pane_id);
+    tracing::info!(pane = %created.pane_id, "shell started");
+    Ok(SessionStarted {
+        pane_id: created.pane_id,
+        workspace_id: created.workspace_id,
+        ready: true,
+        prompted: false,
+    })
+}
+
 /// What closing an agent's pane removes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Closed {
@@ -266,9 +439,13 @@ pub(crate) enum Closed {
 }
 
 /// Closes the agent in `pane_id`: its pane, or the smallest tab or workspace holding nothing
-/// else, so a session started from the app leaves nothing behind. Panes without an agent (plain
-/// shells) are refused.
-pub(crate) async fn close(backend: &Backend, pane_id: &str) -> Result<Closed, SessionError> {
+/// else, so a session started from the app leaves nothing behind. Panes without an agent are
+/// refused, unless they are shells started from the app.
+pub(crate) async fn close(
+    backend: &Backend,
+    store: &Store,
+    pane_id: &str,
+) -> Result<Closed, SessionError> {
     let herdr = match backend {
         Backend::Herdr(herdr) => herdr,
         Backend::Core(core) => return sessions_core::close(core, pane_id).await,
@@ -278,7 +455,7 @@ pub(crate) async fn close(backend: &Backend, pane_id: &str) -> Result<Closed, Se
         .iter()
         .find(|p| p.pane_id == pane_id)
         .ok_or(SessionError::NoPane)?;
-    if pane.agent.is_none() {
+    if pane.agent.is_none() && !store.is_shell(pane_id) {
         return Err(SessionError::NotAnAgent);
     }
     let others = panes.iter().filter(|p| p.pane_id != pane_id);
@@ -385,13 +562,12 @@ mod tests {
         let herdr = Backend::Herdr(Client::new("/nowhere"));
         let core = Backend::Core(hc::Client::new("/nowhere"));
         let mut config = SessionsConfig::default();
-        assert_eq!(
-            SessionPolicy::from_config(&config).agents(&herdr),
-            AGENT_KINDS
-        );
+        let mut all: Vec<&str> = AGENT_KINDS.to_vec();
+        all.push(SHELL);
+        assert_eq!(SessionPolicy::from_config(&config).agents(&herdr), all);
         assert_eq!(
             SessionPolicy::from_config(&config).agents(&core).len(),
-            CORE_AGENTS.len()
+            CORE_AGENTS.len() + 1
         );
         config.agents = Some(vec!["claude".into(), "letta".into()]);
         assert_eq!(
@@ -403,7 +579,28 @@ mod tests {
             SessionPolicy::from_config(&config).agents(&core),
             ["claude"]
         );
+        // A shell only when listed.
+        config.agents = Some(vec!["claude".into(), "shell".into()]);
+        assert_eq!(
+            SessionPolicy::from_config(&config).agents(&core),
+            ["claude", "shell"]
+        );
         config.enabled = false;
         assert!(!SessionPolicy::from_config(&config).enabled());
+    }
+
+    #[tokio::test]
+    async fn the_users_shell_says_which_programs_are_installed() {
+        let found = found_locally(&["sh".into(), "kelpie-no-such-program".into()]).await;
+        assert_eq!(found.unwrap(), ["sh"]);
+        assert_eq!(found_locally(&[]).await.unwrap(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn only_installed_agents_are_offered_and_the_shell_always() {
+        let herdr = Backend::Herdr(Client::new("/nowhere"));
+        let policy = SessionPolicy::default().with_installed(["codex"]);
+        let agents = vec!["claude".into(), "codex".into(), SHELL.into()];
+        assert_eq!(policy.installed(&herdr, agents).await, ["codex", SHELL]);
     }
 }
