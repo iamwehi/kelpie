@@ -6,13 +6,17 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
 };
 
 use kelpie_herdr::generated::{event, subscription_event, success_response};
 use kelpie_proto::{Agent, AgentList, AgentRemoved, AgentStatus, Event, HerdrStatus, SHELL};
 
-use crate::events::{EventLog, Subscription};
+use crate::{
+    events::{EventLog, Subscription},
+    shells::ShellMarks,
+};
 
 /// Wall clock in Unix milliseconds (injectable for tests).
 pub(crate) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -135,9 +139,8 @@ struct Inner {
     panes: HashMap<String, PaneRecord>,
     herdr: HerdrStatus,
     published: HashMap<String, Agent>,
-    /// Plain shells started from the app (herdr gives no way to mark them), listed as agents
-    /// of kind [`SHELL`]; `true` once the pane has been seen, so a mark goes with its pane.
-    shells: HashMap<String, bool>,
+    /// Plain shells started from the app on herdr, listed as agents of kind [`SHELL`].
+    shells: ShellMarks,
     log: EventLog,
 }
 
@@ -166,7 +169,7 @@ impl Store {
                     server: None,
                 },
                 published: HashMap::new(),
-                shells: HashMap::new(),
+                shells: ShellMarks::default(),
                 log: EventLog::new(event_capacity),
             }),
             clock,
@@ -226,17 +229,28 @@ impl Store {
             .collect()
     }
 
+    /// Keeps the shells started from the app in `file`, so they are still listed after a
+    /// restart; reads the ones kept there now.
+    pub(crate) fn keep_shells_in(&self, file: PathBuf) {
+        self.lock().shells = ShellMarks::in_file(file);
+    }
+
     /// Lists the plain shell in `pane_id`, started from the app, as an agent of kind [`SHELL`]
     /// until its pane goes (the pane may not be known yet).
     pub(crate) fn mark_shell(&self, pane_id: &str) {
         let mut inner = self.lock();
-        inner.shells.insert(pane_id.to_owned(), false);
+        inner.shells.mark(pane_id);
         publish(&mut inner);
     }
 
     /// Whether `pane_id` holds a shell started from the app.
     pub(crate) fn is_shell(&self, pane_id: &str) -> bool {
-        self.lock().shells.contains_key(pane_id)
+        let inner = self.lock();
+        let terminal = inner
+            .panes
+            .get(pane_id)
+            .map_or("", |p| &p.facts.terminal_id);
+        inner.shells.contains(pane_id, terminal)
     }
 
     pub(crate) fn has_pane(&self, pane_id: &str) -> bool {
@@ -264,6 +278,8 @@ impl Store {
             panes.insert(facts.pane_id.clone(), merge(previous, facts, now));
         }
         inner.panes = panes;
+        let Inner { shells, panes, .. } = &mut *inner;
+        shells.snapshot(pane_terminals(panes));
         publish(&mut inner);
     }
 
@@ -285,6 +301,8 @@ impl Store {
             let record = observe(prev, observed, now);
             inner.panes.insert(record.facts.pane_id.clone(), record);
         }
+        let Inner { shells, panes, .. } = &mut *inner;
+        shells.snapshot(pane_terminals(panes));
         publish(&mut inner);
     }
 
@@ -569,7 +587,7 @@ fn render(inner: &Inner, pane: &PaneRecord) -> Agent {
     let f = &pane.facts;
     let shell = inner
         .shells
-        .contains_key(&f.pane_id)
+        .contains(&f.pane_id, &f.terminal_id)
         .then(|| SHELL.to_owned());
     Agent {
         pane_id: f.pane_id.clone(),
@@ -597,16 +615,24 @@ fn render(inner: &Inner, pane: &PaneRecord) -> Agent {
     }
 }
 
+fn pane_terminals(panes: &HashMap<String, PaneRecord>) -> impl Iterator<Item = (&str, &str)> {
+    panes
+        .values()
+        .map(|p| (p.facts.pane_id.as_str(), p.facts.terminal_id.as_str()))
+}
+
 fn publish(inner: &mut Inner) {
-    let Inner { shells, panes, .. } = inner;
-    shells.retain(|id, seen| {
-        *seen |= panes.contains_key(id);
-        !*seen || panes.contains_key(id)
-    });
+    let Inner { shells, panes, .. } = &mut *inner;
+    shells.update(pane_terminals(panes));
     let current: HashMap<String, Agent> = inner
         .panes
         .values()
-        .filter(|p| p.is_agent() || inner.shells.contains_key(&p.facts.pane_id))
+        .filter(|p| {
+            p.is_agent()
+                || inner
+                    .shells
+                    .contains(&p.facts.pane_id, &p.facts.terminal_id)
+        })
         .map(|p| (p.facts.pane_id.clone(), render(inner, p)))
         .collect();
     let mut removed: Vec<&String> = inner

@@ -524,6 +524,11 @@ impl Config {
         config_path.with_file_name("push.json")
     }
 
+    /// Where the bridge keeps the shells it started on herdr: next to the configuration file.
+    pub fn shells_path(config_path: &Path) -> PathBuf {
+        config_path.with_file_name("shells.json")
+    }
+
     /// Where `kelpie-bridge devices revoke` records revoked devices: next to the configuration
     /// file.
     pub fn revoked_path(config_path: &Path) -> PathBuf {

@@ -94,8 +94,8 @@ enabled = true
 agents = ["claude", "codex", "shell"]   # default: every agent the backend can start, and a shell
 ```
 
-On herdr the bridge remembers which shells it started only while it runs: after a restart they
-stay open but leave the app's list. On herdr-core they carry a `kelpie.session` label and stay.
+On herdr the bridge keeps the shells it started in `shells.json` next to its `config.toml`, so
+they stay listed after a restart; on herdr-core they carry a `kelpie.session` label instead.
 
 The paperclip next to the reply field sends an image or file to the host and puts its path there
 into your reply, for the agent to read. Files travel in 1 MiB chunks, resuming where they stopped

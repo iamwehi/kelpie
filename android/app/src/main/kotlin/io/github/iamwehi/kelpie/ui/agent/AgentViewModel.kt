@@ -202,12 +202,13 @@ class AgentViewModel(
                     return@launch
                 }
                 uploading.value = 0L to file.size
-                val input = withContext(Dispatchers.IO) { resolver.openInputStream(uri) }
-                    ?: throw IOException("cannot open ${file.name}")
-                input.use {
-                    val source = StreamSource(it) { sent -> uploading.value = sent to file.size }
-                    uploaded.trySend(repository.upload(hostId, file.name, file.size, source))
-                }
+                val sent = withContext(Dispatchers.IO) {
+                    resolver.openInputStream(uri)?.use { input ->
+                        val source = StreamSource(input) { sent -> uploading.value = sent to file.size }
+                        repository.upload(hostId, file.name, file.size, source)
+                    }
+                } ?: throw IOException("cannot open ${file.name}")
+                uploaded.trySend(sent)
             } catch (e: KelpieException) {
                 errors.trySend(e.message ?: e.toString())
             } catch (e: IOException) {

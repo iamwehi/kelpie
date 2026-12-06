@@ -82,7 +82,8 @@ impl BridgeOptions {
             host_label: config.host_label.clone(),
             api_socket: config.socket_path()?,
             event_buffer: config.api.event_buffer,
-            sessions: SessionPolicy::from_config(&config.sessions),
+            sessions: SessionPolicy::from_config(&config.sessions)
+                .with_shells_file(Config::shells_path(config_path)),
             uploads: UploadPolicy::from_config(&config.uploads),
             transcripts: TranscriptPolicy::from_config(&config.transcripts),
             push: PushPolicy::from_config(&config.push, Config::push_state_path(config_path)),
@@ -104,6 +105,9 @@ pub async fn run(options: BridgeOptions, shutdown: CancellationToken) -> Result<
     );
 
     let store = Arc::new(Store::new(options.event_buffer, system_clock()));
+    if let Some(file) = options.sessions.shells_file() {
+        store.keep_shells_in(file.to_owned());
+    }
     store.set_herdr(HerdrStatus {
         connected: false,
         version: None,

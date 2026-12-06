@@ -32,6 +32,8 @@ class InboxTest {
             inWorkspace("a", "p5", AgentState.DONE, "w1", "web"),
         )
         assertEquals(listOf("a/w7", "a/w9", "a/w1", "b/w2"), workspacesOf(agents).map { it.key })
+        // Same name on one host: numbered, in the order of their ids.
+        assertEquals(listOf("api", "api 2", "web", "api"), workspacesOf(agents).map { it.label })
         assertEquals(listOf(agents[1], agents[4]), filterAgents(agents, null, "a/w1"))
         assertEquals(listOf(agents[2]), filterAgents(agents, "a", "a/w9"))
         assertEquals(emptyList<AgentRecord>(), filterAgents(agents, "b", "a/w9"))
@@ -50,6 +52,12 @@ class InboxTest {
             listOf("busy" to listOf(agents[1], agents[3]), "stuck" to listOf(agents[2]), "quiet" to listOf(agents[0])),
             groupByWorkspace(agents).map { (workspace, members) -> workspace.label to members },
         )
+        // Groups carry the numbered names too.
+        val alike = listOf(
+            inWorkspace("a", "p1", AgentState.IDLE, "w2", "site"),
+            inWorkspace("a", "p2", AgentState.BLOCKED, "w1", "site"),
+        )
+        assertEquals(listOf("site", "site 2"), groupByWorkspace(alike).map { it.first.label })
     }
 
     @Test

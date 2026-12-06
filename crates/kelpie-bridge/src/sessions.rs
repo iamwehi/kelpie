@@ -48,6 +48,8 @@ pub struct SessionPolicy {
     installed: Option<Vec<String>>,
     /// What the user's shell last found, and when.
     found: Arc<Mutex<Option<Found>>>,
+    /// Where the shells started on herdr are kept across restarts; `None`: in memory only.
+    shells_file: Option<PathBuf>,
 }
 
 /// Agents found installed, and when.
@@ -61,6 +63,7 @@ impl Default for SessionPolicy {
             timing: Timing::default(),
             installed: None,
             found: Arc::default(),
+            shells_file: None,
         }
     }
 }
@@ -86,6 +89,18 @@ impl SessionPolicy {
     /// The same policy with other deadlines for starting agents (tests use short ones).
     pub fn with_timing(self, timing: Timing) -> Self {
         Self { timing, ..self }
+    }
+
+    /// The same policy, keeping the shells started on herdr in `file` across restarts.
+    pub fn with_shells_file(self, file: PathBuf) -> Self {
+        Self {
+            shells_file: Some(file),
+            ..self
+        }
+    }
+
+    pub(crate) fn shells_file(&self) -> Option<&Path> {
+        self.shells_file.as_deref()
     }
 
     /// The same policy, taking exactly `agents` as installed instead of asking the user's shell

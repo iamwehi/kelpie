@@ -127,7 +127,20 @@ fun workspaceOf(agent: AgentRecord) = WorkspaceFilter(agent.hostId, agent.worksp
 fun workspacesOf(agents: List<AgentRecord>): List<WorkspaceFilter> =
     agents.map(::workspaceOf)
         .distinctBy { it.key }
-        .sortedWith(compareBy({ it.hostLabel.lowercase() }, { it.label.lowercase() }, { it.key }))
+        .sortedWith(compareBy({ it.hostLabel.lowercase() }, { it.label.lowercase() }, { it.workspaceId }))
+        .let(::numberAlikes)
+
+/**
+ * Workspaces of one host with the same name told apart: the second is "name 2", and so on
+ * (in the order of their ids, which stays put).
+ */
+private fun numberAlikes(workspaces: List<WorkspaceFilter>): List<WorkspaceFilter> {
+    val seen = mutableMapOf<Pair<String, String>, Int>()
+    return workspaces.map { workspace ->
+        val n = seen.merge(workspace.hostId to workspace.label, 1, Int::plus)!!
+        if (n == 1) workspace else workspace.copy(label = "${workspace.label} $n")
+    }
+}
 
 /** The link a host is at, given its connection [status] and the link it was at before. */
 fun linkOf(status: ConnectionStatus?, previous: HostLink?): HostLink = when (status) {
@@ -158,11 +171,13 @@ fun groupAgents(agents: List<AgentRecord>): List<Pair<InboxSection, List<AgentRe
  * Splits [agents] by workspace, the workspace with the most pressing agent first (then the
  * inbox order); within each, the inbox order.
  */
-fun groupByWorkspace(agents: List<AgentRecord>): List<Pair<WorkspaceFilter, List<AgentRecord>>> =
-    agents.groupBy { workspaceOf(it).key }
+fun groupByWorkspace(agents: List<AgentRecord>): List<Pair<WorkspaceFilter, List<AgentRecord>>> {
+    val named = workspacesOf(agents).associateBy { it.key }
+    return agents.groupBy { workspaceOf(it).key }
         .values
         .sortedBy { members -> members.minOf { sectionOf(it.status).ordinal } }
-        .map { members -> workspaceOf(members.first()) to members }
+        .map { members -> named.getValue(workspaceOf(members.first()).key) to members }
+}
 
 private data class Loaded(
     val agents: List<AgentRecord>,
@@ -485,9 +500,11 @@ private fun sectionLabel(section: InboxSection): Int = when (section) {
 
 /** The header card: how many agents are waiting (amber when any are), and what the rest are doing. */
 @Composable
-private fun Summary(agents: List<AgentRecord>, loading: Boolean) {
+private fun Summary(all: List<AgentRecord>, loading: Boolean) {
     val colors = LocalKelpieColors.current
     val scheme = MaterialTheme.colorScheme
+    // Plain shells are counted apart: they have no status to tell.
+    val (shells, agents) = all.partition { it.agent == SHELL }
     val counts = InboxSection.entries.associateWith { section -> agents.count { sectionOf(it.status) == section } }
     val waiting = counts.getValue(InboxSection.ATTENTION)
     val container by animateColorAsState(if (waiting > 0) colors.accent else scheme.surfaceContainerHigh, label = "container")
@@ -498,7 +515,9 @@ private fun Summary(agents: List<AgentRecord>, loading: Boolean) {
         InboxSection.QUIET to R.plurals.count_idle,
     ).filter { (section, _) -> counts.getValue(section) > 0 }
         .map { (section, label) -> pluralStringResource(label, counts.getValue(section), counts.getValue(section)) }
-        .joinToString(" · ")
+        .plus(listOfNotNull(shells.size.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.count_terminals, it, it) }))
+        // A count wraps whole, never between its number and its word.
+        .joinToString(" · ") { it.replace(' ', '\u00A0') }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Surface(color = container, contentColor = content, shape = MaterialTheme.shapes.extraLarge) {
@@ -514,6 +533,8 @@ private fun Summary(agents: List<AgentRecord>, loading: Boolean) {
                             waiting > 0 -> pluralStringResource(R.plurals.inbox_need_you, waiting, waiting)
                             agents.isEmpty() && loading -> stringResource(R.string.inbox_connecting_title)
                             agents.isEmpty() -> stringResource(R.string.inbox_no_agents)
+                            // "All quiet" would be wrong while some are still at work.
+                            counts.getValue(InboxSection.WORKING) > 0 -> stringResource(R.string.inbox_nothing_needs_you)
                             else -> stringResource(R.string.inbox_all_quiet)
                         },
                         style = MaterialTheme.typography.headlineMedium,

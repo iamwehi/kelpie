@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">Kelpie</string>
 
     <string name="inbox">Inbox</string>
@@ -27,6 +27,7 @@
     <string name="inbox_no_hosts_title">No machines yet</string>
     <string name="inbox_no_agents">No agents running</string>
     <string name="inbox_all_quiet">All quiet</string>
+    <string name="inbox_nothing_needs_you">Nothing needs you</string>
     <plurals name="inbox_need_you">
         <item quantity="one">%1$d agent needs you</item>
         <item quantity="other">%1$d agents need you</item>
@@ -38,6 +39,10 @@
     <plurals name="count_done">
         <item quantity="one">%1$d finished</item>
         <item quantity="other">%1$d finished</item>
+    </plurals>
+    <plurals name="count_terminals">
+        <item quantity="one">%1$d terminal</item>
+        <item quantity="other">%1$d terminals</item>
     </plurals>
     <plurals name="count_idle">
         <item quantity="one">%1$d idle</item>
@@ -141,7 +146,7 @@
     <string name="settings_terminal">Terminal</string>
     <string name="settings_text_size">Text size</string>
     <string name="settings_text_size_value">%1$d sp</string>
-    <string name="settings_text_size_sample">~/proj $ cargo test\nok. 34 passed; 0 failed</string>
+    <string name="settings_text_size_sample" tools:ignore="Typos">~/proj $ cargo test\nok. 34 passed; 0 failed</string>
     <string name="settings_sessions">Sessions</string>
     <string name="settings_confirm_close">Ask before closing</string>
     <string name="settings_confirm_close_text">Confirm before a session is closed from the agent\'s menu.</string>
@@ -219,7 +224,6 @@
     <string name="terminal_ended_code">The terminal ended (exit %1$d).</string>
     <string name="terminal_failed">The terminal disconnected: %1$s</string>
     <string name="terminal_reconnect">Reconnect</string>
-    <string name="terminal_keyboard">Show keyboard</string>
     <string name="terminal_scrolled_back">Back to the bottom</string>
     <string name="reply_hint">Reply</string>
 </resources>

@@ -364,3 +364,67 @@ async fn a_shell_only_when_the_config_lists_it() {
         )
     );
 }
+
+#[tokio::test]
+async fn shells_are_still_listed_after_a_restart() {
+    let state = tempfile::tempdir().unwrap();
+    let file = state.path().join("shells.json");
+    let env = start(SessionPolicy::default().with_shells_file(file.clone())).await;
+    let started = env
+        .client
+        .start_session(&session(&env, "shell"))
+        .await
+        .unwrap();
+    let listed = |client: BridgeClient, pane: String| async move {
+        for _ in 0..200 {
+            let agents = client.agents().await.unwrap().agents;
+            if let Some(agent) = agents.into_iter().find(|a| a.pane_id == pane) {
+                return agent.agent;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        None
+    };
+    assert_eq!(
+        listed(env.client.clone(), started.pane_id.clone())
+            .await
+            .as_deref(),
+        Some("shell")
+    );
+
+    // Another bridge on the same herdr and file: the shell is still one, and still closes.
+    env.shutdown.cancel();
+    let socket = env._dir.path().join("bridge-2.sock");
+    let shutdown = CancellationToken::new();
+    tokio::spawn(kelpie_bridge::run(
+        BridgeOptions {
+            host_id: "host-1".into(),
+            host_label: "testbox".into(),
+            backend: kelpie_bridge::backend::BackendTarget::Herdr(env.herdr.path().to_owned()),
+            api_socket: socket.clone(),
+            event_buffer: 64,
+            sessions: SessionPolicy::default().with_shells_file(file),
+            uploads: Default::default(),
+            transcripts: Default::default(),
+            terminal: Default::default(),
+            revoked_file: None,
+            push: Default::default(),
+        },
+        shutdown.clone(),
+    ));
+    let client = BridgeClient::new(Arc::new(UnixConnector::new(socket)), "test-device");
+    for _ in 0..200 {
+        if client.info().await.is_ok_and(|i| i.herdr.connected) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        listed(client.clone(), started.pane_id.clone())
+            .await
+            .as_deref(),
+        Some("shell")
+    );
+    client.close(&started.pane_id).await.unwrap();
+    shutdown.cancel();
+}
