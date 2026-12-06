@@ -11,13 +11,13 @@
 
 use std::path::{Path, PathBuf};
 
-use kelpie_herdr::generated::success_response::PaneInfo;
 use kelpie_proto::{MAX_TRANSCRIPT_TEXT, MAX_TRANSCRIPT_TOOL_TEXT, TranscriptItem};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 
 use super::{
-    Located, Page, TranscriptError, clip, content_text, open_database, reported_id, tool_call,
+    AgentPane, Located, Page, TranscriptError, clip, content_text, open_database, reported_id,
+    tool_call,
 };
 
 /// Messages of a first read; each has several parts.
@@ -34,7 +34,7 @@ pub(super) fn default_db() -> Option<PathBuf> {
 }
 
 /// The session herdr's opencode integration reports for `pane`, if the database has it.
-pub(super) fn locate(db: &Path, pane: &PaneInfo) -> Result<Located, TranscriptError> {
+pub(super) fn locate(db: &Path, pane: &AgentPane) -> Result<Located, TranscriptError> {
     let id = reported_id(pane).ok_or(TranscriptError::NotFound)?;
     open_database(db)?
         .query_row("SELECT 1 FROM session_v2 WHERE id = ?1", [id], |_| Ok(()))
@@ -192,6 +192,7 @@ fn part_items(
 
 #[cfg(test)]
 mod tests {
+    use kelpie_herdr::generated::success_response::PaneInfo;
     use rusqlite::{Connection, params};
     use serde_json::json;
 
@@ -380,13 +381,13 @@ mod tests {
     fn sessions_are_located_by_the_reported_id() {
         let dir = tempfile::tempdir().unwrap();
         let (_db, located) = database(dir.path());
-        let pane = |id: &str| -> PaneInfo {
-            serde_json::from_value(json!({
+        let pane = |id: &str| -> AgentPane {
+            AgentPane::herdr(serde_json::from_value::<PaneInfo>(json!({
                 "pane_id": "w1:p1", "terminal_id": "t", "workspace_id": "w1", "tab_id": "w1:t1",
                 "focused": false, "agent_status": "idle", "revision": 0, "agent": "opencode",
                 "agent_session": {"source": "plugin", "agent": "opencode", "kind": "id", "value": id},
             }))
-            .unwrap()
+            .unwrap())
         };
         assert_eq!(locate(&located.path, &pane("ses_1")).unwrap(), located);
         assert!(matches!(

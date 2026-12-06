@@ -51,7 +51,8 @@
     <string name="host_connecting">Connecting…</string>
     <string name="host_connected_pq">Connected · post-quantum</string>
     <string name="host_connected_classic">Connected · classic key exchange</string>
-    <string name="host_connected_no_herdr">Connected · herdr is not running</string>
+    <!-- %1$s: the program the bridge gets agents from, "herdr" or "herdr-core". -->
+    <string name="host_connected_no_server">Connected · %1$s is not running</string>
     <string name="host_unauthorized">Waiting for this phone to be authorized</string>
     <plurals name="via_jumps">
         <item quantity="one">via %1$d jump host</item>
@@ -104,7 +105,7 @@
 
     <string name="close_session">Close session</string>
     <string name="close_session_title">Close %1$s?</string>
-    <string name="close_session_text">The agent is stopped and its pane closed in herdr, with its tab or workspace if nothing else is open there. Anything it has not saved is lost.</string>
+    <string name="close_session_text">The agent is stopped and its pane closed, with its tab or workspace if nothing else is open there. Anything it has not saved is lost.</string>
 
     <string name="settings_appearance">Appearance</string>
     <string name="settings_theme">Theme</string>

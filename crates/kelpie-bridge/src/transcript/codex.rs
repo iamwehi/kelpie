@@ -15,14 +15,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kelpie_herdr::generated::success_response::PaneInfo;
 use kelpie_proto::{MAX_TRANSCRIPT_TEXT, MAX_TRANSCRIPT_TOOL_TEXT, TranscriptItem};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Located, Page, TranscriptError, clip, content_text, file_inside, reported_id, reported_path,
-    tail_file, tool_call,
+    AgentPane, Located, Page, TranscriptError, clip, content_text, file_inside, reported_id,
+    reported_path, tail_file, tool_call,
 };
 
 /// Length of the time in a rollout's name (`2026-12-05T10-00-00`).
@@ -40,7 +39,7 @@ pub(super) fn default_dir() -> Option<PathBuf> {
 
 /// Finds the rollout of the Codex in `pane`: by the path herdr's Codex integration reports, or
 /// by the thread id, which ends the file's name.
-pub(super) fn locate(dir: &Path, pane: &PaneInfo) -> Result<Located, TranscriptError> {
+pub(super) fn locate(dir: &Path, pane: &AgentPane) -> Result<Located, TranscriptError> {
     let sessions = dir.join("sessions");
     if let Some(path) = reported_path(pane) {
         return file_inside(&sessions, path).ok_or(TranscriptError::NotFound);
@@ -251,6 +250,7 @@ fn output_text(output: Option<&Value>) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kelpie_herdr::generated::success_response::PaneInfo;
 
     fn parse(payloads: &[Value]) -> Vec<TranscriptItem> {
         let mut out = Vec::new();
@@ -400,13 +400,13 @@ mod tests {
         for file in [&old, &new, &other] {
             fs::write(file, "").unwrap();
         }
-        let pane = |kind: &str, value: &str| -> PaneInfo {
-            serde_json::from_value(json!({
+        let pane = |kind: &str, value: &str| -> AgentPane {
+            AgentPane::herdr(serde_json::from_value::<PaneInfo>(json!({
                 "pane_id": "w1:p1", "terminal_id": "t", "workspace_id": "w1", "tab_id": "w1:t1",
                 "focused": false, "agent_status": "idle", "revision": 0, "agent": "codex",
                 "agent_session": {"source": "hook", "agent": "codex", "kind": kind, "value": value},
             }))
-            .unwrap()
+            .unwrap())
         };
         let found = locate(home.path(), &pane("id", id)).unwrap();
         assert_eq!(found.path, fs::canonicalize(&new).unwrap());

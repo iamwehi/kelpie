@@ -19,8 +19,8 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use futures_util::{Stream, StreamExt};
+use kelpie_herdr::CallError;
 use kelpie_herdr::launch::StartError;
-use kelpie_herdr::{CallError, Client};
 use kelpie_proto::{
     AgentList, Info, MAX_INPUT_KEYS, MAX_INPUT_TEXT, MAX_OUTPUT_LINES, MAX_TERMINAL_MESSAGE,
     NewSession, NewUpload, PROBLEM_CONTENT_TYPE, PaneInput, PaneOutput, Problem, PushSubscription,
@@ -32,6 +32,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    backend::{Backend, BackendError},
     push::{Push, PushError},
     revocation::Revocations,
     sessions::{self, SessionError, SessionPolicy},
@@ -52,7 +53,7 @@ pub(crate) struct Identity {
 pub(crate) struct AppState {
     pub(crate) store: Arc<Store>,
     pub(crate) identity: Arc<Identity>,
-    pub(crate) herdr: Client,
+    pub(crate) herdr: Backend,
     pub(crate) sessions: Arc<SessionPolicy>,
     pub(crate) uploads: Arc<Uploads>,
     pub(crate) transcripts: Arc<TranscriptPolicy>,
@@ -168,18 +169,53 @@ impl ApiError {
     }
 }
 
+impl From<BackendError> for ApiError {
+    fn from(e: BackendError) -> Self {
+        Self::from_backend(&e)
+    }
+}
+
+impl ApiError {
+    fn from_backend(e: &BackendError) -> Self {
+        let core = match e {
+            BackendError::Herdr(call) => return Self::from_call(call),
+            BackendError::Unsupported(message) => {
+                return Self::new(StatusCode::UNPROCESSABLE_ENTITY, message.clone());
+            }
+            BackendError::Core(core) => core,
+        };
+        if core.is_unreachable() {
+            return Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("herdr-core is not reachable: {core}"),
+            );
+        }
+        match core.kind() {
+            Some("not_found") => Self::new(StatusCode::NOT_FOUND, "no such pane"),
+            Some("invalid_params") => Self::new(StatusCode::UNPROCESSABLE_ENTITY, core.to_string()),
+            Some("finished") => {
+                Self::new(StatusCode::CONFLICT, "the agent's terminal has finished")
+            }
+            Some("blocked" | "status_mismatch" | "unavailable") => {
+                Self::new(StatusCode::CONFLICT, core.to_string())
+            }
+            _ => Self::new(StatusCode::BAD_GATEWAY, core.to_string()),
+        }
+    }
+}
+
 impl From<SessionError> for ApiError {
     fn from(e: SessionError) -> Self {
         let status = match &e {
-            SessionError::Herdr(call) | SessionError::Start(StartError::Call(call)) => {
-                return Self::from_call(call);
-            }
+            SessionError::Backend(backend) => return Self::from_backend(backend),
+            SessionError::Start(StartError::Call(call)) => return Self::from_call(call),
             SessionError::Disabled => StatusCode::FORBIDDEN,
             SessionError::AgentNotAllowed(_)
             | SessionError::BadDirectory(_)
             | SessionError::Start(StartError::NotLaunched { .. }) => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
+            SessionError::NotInstalled(_) => StatusCode::UNPROCESSABLE_ENTITY,
             SessionError::PromptTooLong => StatusCode::PAYLOAD_TOO_LARGE,
             SessionError::NoWorkspace | SessionError::NoPane => StatusCode::NOT_FOUND,
             SessionError::NotAnAgent => StatusCode::FORBIDDEN,
@@ -192,7 +228,7 @@ impl From<SessionError> for ApiError {
 impl From<TranscriptError> for ApiError {
     fn from(e: TranscriptError) -> Self {
         let status = match &e {
-            TranscriptError::Herdr(call) => return Self::from_call(call),
+            TranscriptError::Backend(backend) => return Self::from_backend(backend),
             TranscriptError::Disabled => StatusCode::FORBIDDEN,
             TranscriptError::NoAgent
             | TranscriptError::Unsupported(_)
@@ -208,7 +244,7 @@ impl From<TranscriptError> for ApiError {
 impl From<TerminalError> for ApiError {
     fn from(e: TerminalError) -> Self {
         let status = match &e {
-            TerminalError::Herdr(call) => return Self::from_call(call),
+            TerminalError::Backend(backend) => return Self::from_backend(backend),
             TerminalError::Disabled => StatusCode::FORBIDDEN,
             TerminalError::BadSize => StatusCode::BAD_REQUEST,
             TerminalError::TooMany => StatusCode::TOO_MANY_REQUESTS,
@@ -345,12 +381,7 @@ async fn output(
             ));
         }
     };
-    let read = state.herdr.pane_read(&pane_id, lines).await?;
-    Ok(Json(PaneOutput {
-        pane_id: read.pane_id,
-        text: read.text,
-        truncated: read.truncated,
-    }))
+    Ok(Json(state.herdr.read(&pane_id, lines).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -453,10 +484,7 @@ async fn input(
         keys = input.keys.len(),
         "input"
     );
-    state
-        .herdr
-        .pane_send_input(&pane_id, text, input.keys)
-        .await?;
+    state.herdr.send_input(&pane_id, text, input.keys).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

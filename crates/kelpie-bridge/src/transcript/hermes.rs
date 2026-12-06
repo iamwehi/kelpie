@@ -11,14 +11,15 @@
 
 use std::path::{Path, PathBuf};
 
-use kelpie_herdr::generated::success_response::PaneInfo;
 use kelpie_proto::{
     MAX_TRANSCRIPT_ITEMS, MAX_TRANSCRIPT_TEXT, MAX_TRANSCRIPT_TOOL_TEXT, TranscriptItem,
 };
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 
-use super::{Located, Page, TranscriptError, clip, open_database, reported_id, tool_call};
+use super::{
+    AgentPane, Located, Page, TranscriptError, clip, open_database, reported_id, tool_call,
+};
 
 /// `$HERMES_HOME`, else `~/.hermes`.
 pub(super) fn default_dir() -> Option<PathBuf> {
@@ -29,7 +30,7 @@ pub(super) fn default_dir() -> Option<PathBuf> {
 }
 
 /// The session herdr's Hermes integration reports for `pane`, if the database has it.
-pub(super) fn locate(dir: &Path, pane: &PaneInfo) -> Result<Located, TranscriptError> {
+pub(super) fn locate(dir: &Path, pane: &AgentPane) -> Result<Located, TranscriptError> {
     let id = reported_id(pane).ok_or(TranscriptError::NotFound)?;
     let path = dir.join("state.db");
     open_database(&path)?
@@ -138,6 +139,7 @@ fn call_items(id: i64, tool_calls: Option<&str>, out: &mut Vec<TranscriptItem>) 
 
 #[cfg(test)]
 mod tests {
+    use kelpie_herdr::generated::success_response::PaneInfo;
     use rusqlite::{Connection, params};
     use serde_json::json;
 
@@ -244,13 +246,13 @@ mod tests {
     fn sessions_are_located_by_the_reported_id() {
         let dir = tempfile::tempdir().unwrap();
         let _db = database(dir.path());
-        let pane = |id: &str| -> PaneInfo {
-            serde_json::from_value(json!({
+        let pane = |id: &str| -> AgentPane {
+            AgentPane::herdr(serde_json::from_value::<PaneInfo>(json!({
                 "pane_id": "w1:p1", "terminal_id": "t", "workspace_id": "w1", "tab_id": "w1:t1",
                 "focused": false, "agent_status": "idle", "revision": 0, "agent": "hermes",
                 "agent_session": {"source": "plugin", "agent": "hermes", "kind": "id", "value": id},
             }))
-            .unwrap()
+            .unwrap())
         };
         assert_eq!(locate(dir.path(), &pane("s_1")).unwrap().session, "s_1");
         assert!(matches!(
