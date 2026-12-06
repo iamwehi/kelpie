@@ -160,7 +160,7 @@ async fn devices_get_encrypted_notices_that_follow_agents() {
     herdr.add_workspace("w1", "api");
     herdr.add_pane("w1:p1", "w1", Some("claude"), "working");
     let socket = dir.path().join("bridge.sock");
-    let options = BridgeOptions {
+    let options = || BridgeOptions {
         host_id: "host-1".into(),
         host_label: "testbox".into(),
         backend: kelpie_bridge::backend::BackendTarget::Herdr(herdr.path().to_owned()),
@@ -177,7 +177,7 @@ async fn devices_get_encrypted_notices_that_follow_agents() {
             .with_retries(vec![]),
     };
     let shutdown = CancellationToken::new();
-    let bridge = tokio::spawn(kelpie_bridge::run(options, shutdown.clone()));
+    let bridge = tokio::spawn(kelpie_bridge::run(options(), shutdown.clone()));
     let (base, mut pushes) = push_service().await;
     let phone = Device::new(&socket, "phone");
 
@@ -313,6 +313,39 @@ async fn devices_get_encrypted_notices_that_follow_agents() {
             .unwrap();
     let devices: Vec<&String> = saved["devices"].as_object().unwrap().keys().collect();
     assert_eq!(devices, ["tablet"]);
+
+    shutdown.cancel();
+    timeout(Duration::from_secs(5), bridge)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    // Restarted, the bridge finds agents done and waiting: nothing new, so nobody is notified
+    // (their notifications were sent before). What changes afterwards is.
+    herdr.add_pane("w1:p2", "w1", Some("codex"), "blocked");
+    let shutdown = CancellationToken::new();
+    let bridge = tokio::spawn(kelpie_bridge::run(options(), shutdown.clone()));
+    timeout(Duration::from_secs(5), async {
+        while !tablet.client.info().await.is_ok_and(|i| i.herdr.connected) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    nothing_for(&mut pushes, DEBOUNCE * 3).await;
+    herdr
+        .wait_until("status subscription", |h| {
+            h.status_subscribers("w1:p1") >= 1
+        })
+        .await;
+    herdr.set_status("w1:p1", "blocked");
+    let blocked = next(&mut pushes).await;
+    assert_eq!(blocked.path, "/up/tablet");
+    assert!(matches!(
+        tablet.decrypt(&blocked),
+        PushNotice::Agent { agent, .. } if agent.pane_id == "w1:p1" && agent.status == AgentStatus::Blocked
+    ));
 
     shutdown.cancel();
     timeout(Duration::from_secs(5), bridge)
