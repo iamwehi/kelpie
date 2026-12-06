@@ -66,6 +66,9 @@ pub struct HostState {
     pub status: HostStatus,
     /// The bridge's connection to herdr, as last reported.
     pub herdr_connected: bool,
+    /// What the bridge gets agents from (`herdr`, `herdr-core`), as last reported; `None` from
+    /// older bridges, which only know herdr.
+    pub herdr_server: Option<String>,
     /// Whether every SSH hop uses post-quantum key exchange; `None` until connected over SSH.
     pub post_quantum: Option<bool>,
     /// The bridge lets the app start agents (capability `sessions`), as last reported.
@@ -238,6 +241,7 @@ impl HostManager {
                 label: config.label.clone(),
                 status: HostStatus::Disconnected,
                 herdr_connected: false,
+                herdr_server: None,
                 post_quantum: None,
                 sessions: false,
                 close: false,
@@ -641,6 +645,7 @@ async fn host_session(inner: &Inner, host_id: &str) -> Result<(), SessionError> 
     update(inner, host_id, |h| {
         h.state.status = HostStatus::Connected;
         h.state.herdr_connected = info.herdr.connected;
+        h.state.herdr_server = info.herdr.server.clone();
         h.state.sessions = info.capabilities.iter().any(|c| c == "sessions");
         h.state.close = info.capabilities.iter().any(|c| c == "close");
         h.state.transcripts = info.capabilities.iter().any(|c| c == "transcripts");
@@ -679,6 +684,9 @@ async fn host_session(inner: &Inner, host_id: &str) -> Result<(), SessionError> 
             }),
             Event::Herdr(herdr) => update(inner, host_id, |h| {
                 h.state.herdr_connected = herdr.connected;
+                if herdr.server.is_some() {
+                    h.state.herdr_server = herdr.server;
+                }
             }),
             Event::Resync => return Ok(()),
         }

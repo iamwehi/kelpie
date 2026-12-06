@@ -58,6 +58,37 @@ macro_rules! pane_facts_from {
 pane_facts_from!(success_response::PaneInfo);
 pane_facts_from!(event::PaneInfo);
 
+impl PaneFacts {
+    /// Facts from a backend other than herdr's own shapes.
+    pub(crate) fn new(
+        pane_id: String,
+        terminal_id: String,
+        workspace_id: String,
+        tab_id: String,
+        name: Option<String>,
+        agent: Option<String>,
+        status: AgentStatus,
+    ) -> Self {
+        Self {
+            pane_id,
+            terminal_id,
+            workspace_id,
+            tab_id,
+            name,
+            agent,
+            status,
+        }
+    }
+}
+
+/// A pane as a backend reports it in one snapshot or change (herdr-core).
+#[derive(Debug, Clone)]
+pub(crate) struct Observed {
+    pub(crate) facts: PaneFacts,
+    /// Its program has finished.
+    pub(crate) ended: bool,
+}
+
 /// Maps a herdr status name to Kelpie's. herdr has no `error`; unknown names become `Unknown`.
 fn map_status(herdr: &str) -> AgentStatus {
     match herdr {
@@ -129,6 +160,7 @@ impl Store {
                     connected: false,
                     version: None,
                     error: Some("connecting".into()),
+                    server: None,
                 },
                 published: HashMap::new(),
                 log: EventLog::new(event_capacity),
@@ -216,6 +248,61 @@ impl Store {
         }
         inner.panes = panes;
         publish(&mut inner);
+    }
+
+    /// Replaces the model with a backend's full picture (herdr-core): names and every pane.
+    /// Derived state (errors, status ages) of panes that persist is kept.
+    pub(crate) fn replace_all(
+        &self,
+        workspaces: HashMap<String, String>,
+        tabs: HashMap<String, String>,
+        panes: Vec<Observed>,
+    ) {
+        let now = (self.clock)();
+        let mut inner = self.lock();
+        inner.workspaces = workspaces;
+        inner.tabs = tabs;
+        let mut previous = std::mem::take(&mut inner.panes);
+        for observed in panes {
+            let prev = previous.remove(&observed.facts.pane_id);
+            let record = observe(prev, observed, now);
+            inner.panes.insert(record.facts.pane_id.clone(), record);
+        }
+        publish(&mut inner);
+    }
+
+    /// Applies one pane's current facts (herdr-core). An agent that goes away (its status
+    /// cleared, or its program finished) while working or blocked becomes an error, as with
+    /// herdr.
+    pub(crate) fn observe(&self, observed: Observed) {
+        let now = (self.clock)();
+        let mut inner = self.lock();
+        let prev = inner.panes.remove(&observed.facts.pane_id);
+        let record = observe(prev, observed, now);
+        inner.panes.insert(record.facts.pane_id.clone(), record);
+        publish(&mut inner);
+    }
+
+    /// Forgets a pane (its terminal was removed).
+    pub(crate) fn remove_pane(&self, pane_id: &str) {
+        let mut inner = self.lock();
+        if inner.panes.remove(pane_id).is_some() {
+            publish(&mut inner);
+        }
+    }
+
+    /// Replaces workspace and tab names (herdr-core).
+    pub(crate) fn set_names(
+        &self,
+        workspaces: HashMap<String, String>,
+        tabs: HashMap<String, String>,
+    ) {
+        let mut inner = self.lock();
+        if inner.workspaces != workspaces || inner.tabs != tabs {
+            inner.workspaces = workspaces;
+            inner.tabs = tabs;
+            publish(&mut inner);
+        }
     }
 
     /// Applies a refreshed pane (from `pane.get`).
@@ -400,6 +487,30 @@ impl Store {
         }
         publish(&mut inner);
     }
+}
+
+fn observe(prev: Option<PaneRecord>, observed: Observed, now: u64) -> PaneRecord {
+    let Observed { mut facts, ended } = observed;
+    if let Some(mut prev) = prev {
+        let gone = facts.agent.is_none() || ended;
+        if gone && !prev.errored && prev.facts.agent.is_some() && is_active(prev.facts.status) {
+            mark_errored(&mut prev, now);
+            facts.agent = None;
+            facts.status = AgentStatus::Unknown;
+            prev.facts = facts;
+            return prev;
+        }
+        if ended {
+            facts.agent = None;
+            facts.status = AgentStatus::Unknown;
+        }
+        return merge(Some(prev), facts, now);
+    }
+    if ended {
+        facts.agent = None;
+        facts.status = AgentStatus::Unknown;
+    }
+    merge(None, facts, now)
 }
 
 fn mark_errored(pane: &mut PaneRecord, now: u64) {
@@ -751,6 +862,114 @@ mod tests {
             .reconcile(snapshot(vec![pane("w1:p1", Some("claude"), "done")]));
         h.lifecycle(json!({"type": "pane_exited", "pane_id": "w1:p1", "workspace_id": "w1"}));
         assert_eq!(h.agent("w1:p1").unwrap().status, AgentStatus::Done);
+    }
+
+    fn observed(id: &str, agent: Option<&str>, status: AgentStatus, ended: bool) -> Observed {
+        Observed {
+            facts: PaneFacts::new(
+                id.into(),
+                id.into(),
+                "sp1".into(),
+                "tb1".into(),
+                None,
+                agent.map(str::to_owned),
+                status,
+            ),
+            ended,
+        }
+    }
+
+    fn names() -> (HashMap<String, String>, HashMap<String, String>) {
+        (
+            HashMap::from([("sp1".to_owned(), "Kelpie".to_owned())]),
+            HashMap::from([("tb1".to_owned(), "1".to_owned())]),
+        )
+    }
+
+    #[test]
+    fn observed_panes_publish_agents_with_names() {
+        let mut h = Harness::new();
+        let (ws, tabs) = names();
+        h.store.replace_all(
+            ws,
+            tabs,
+            vec![
+                observed("t1", Some("claude"), AgentStatus::Working, false),
+                observed("t2", None, AgentStatus::Unknown, false),
+            ],
+        );
+        let list = h.store.agents();
+        assert_eq!(list.agents.len(), 1);
+        assert_eq!(
+            (
+                list.agents[0].workspace_name.as_str(),
+                list.agents[0].tab_name.as_str()
+            ),
+            ("Kelpie", "1")
+        );
+        h.drain();
+        h.store.set_names(
+            HashMap::from([("sp1".to_owned(), "Renamed".to_owned())]),
+            HashMap::from([("tb1".to_owned(), "1".to_owned())]),
+        );
+        assert!(matches!(&h.drain()[..], [Event::Agent(a)] if a.workspace_name == "Renamed"));
+    }
+
+    #[test]
+    fn observed_agent_gone_mid_task_is_error_and_idle_one_leaves() {
+        let mut h = Harness::new();
+        let (ws, tabs) = names();
+        h.store.replace_all(
+            ws,
+            tabs,
+            vec![
+                observed("t1", Some("claude"), AgentStatus::Blocked, false),
+                observed("t2", Some("codex"), AgentStatus::Idle, false),
+            ],
+        );
+        h.drain();
+        h.store
+            .observe(observed("t1", None, AgentStatus::Unknown, false));
+        h.store
+            .observe(observed("t2", None, AgentStatus::Unknown, false));
+        let a = h.agent("t1").unwrap();
+        assert_eq!(
+            (a.status, a.agent.as_deref()),
+            (AgentStatus::Error, Some("claude"))
+        );
+        assert!(h.agent("t2").is_none());
+        // Finishing keeps the error; a new agent in the terminal clears it.
+        h.store
+            .observe(observed("t1", None, AgentStatus::Unknown, true));
+        assert_eq!(h.agent("t1").unwrap().status, AgentStatus::Error);
+        h.store
+            .observe(observed("t1", Some("claude"), AgentStatus::Idle, false));
+        assert_eq!(h.agent("t1").unwrap().status, AgentStatus::Idle);
+        h.store.remove_pane("t1");
+        assert!(h.agent("t1").is_none());
+        assert!(h.drain().contains(&Event::AgentRemoved(AgentRemoved {
+            pane_id: "t1".into()
+        })));
+    }
+
+    #[test]
+    fn finished_while_working_is_error_finished_while_done_is_not() {
+        let h = Harness::new();
+        let (ws, tabs) = names();
+        h.store.replace_all(
+            ws,
+            tabs,
+            vec![
+                observed("t1", Some("claude"), AgentStatus::Working, false),
+                observed("t2", Some("claude"), AgentStatus::Done, false),
+            ],
+        );
+        h.store
+            .observe(observed("t1", Some("claude"), AgentStatus::Working, true));
+        h.store
+            .observe(observed("t2", Some("claude"), AgentStatus::Done, true));
+        assert_eq!(h.agent("t1").unwrap().status, AgentStatus::Error);
+        assert!(h.agent("t2").is_none());
     }
 
     #[test]

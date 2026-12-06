@@ -19,8 +19,13 @@ pub struct Config {
     pub host_id: String,
     /// Human-readable machine name shown in the app.
     pub host_label: String,
+    /// Where agents come from: herdr, or herdr-core (the Herdr desktop app).
+    #[serde(default)]
+    pub backend: BackendKind,
     #[serde(default)]
     pub herdr: HerdrConfig,
+    #[serde(default)]
+    pub herdr_core: HerdrCoreConfig,
     #[serde(default)]
     pub api: ApiConfig,
     /// Starting agents from the app.
@@ -186,6 +191,42 @@ fn default_true() -> bool {
     true
 }
 
+/// Which program the bridge gets agents from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BackendKind {
+    /// herdr-core when it is installed (its socket or `hc` exists), else herdr.
+    #[default]
+    Auto,
+    /// herdr, the terminal multiplexer.
+    Herdr,
+    /// herdr-core (`hc`), behind the Herdr desktop app.
+    HerdrCore,
+}
+
+impl BackendKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Herdr => "herdr",
+            Self::HerdrCore => "herdr-core",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HerdrCoreConfig {
+    /// Explicit herdr-core socket. Default: `HC_TERMINAL_SOCKET`, else the default core's
+    /// (`~/.local/state/herdr-core/default/default.sock`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket: Option<PathBuf>,
+    /// The `hc` program, for the live terminal (`hc attach`). Default: `hc` or `herdr-core` on
+    /// `PATH`, else `~/.local/bin/hc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HerdrConfig {
@@ -277,7 +318,9 @@ impl Config {
         Self {
             host_id,
             host_label,
+            backend: BackendKind::default(),
             herdr: HerdrConfig::default(),
+            herdr_core: HerdrCoreConfig::default(),
             api: ApiConfig::default(),
             sessions: SessionsConfig::default(),
             uploads: UploadsConfig::default(),
@@ -390,6 +433,8 @@ impl Config {
         let mut out = String::from("# kelpie-bridge configuration\n\n");
         out += &format!("host_id = {}\n", quote(&self.host_id));
         out += &format!("host_label = {}\n", quote(&self.host_label));
+        out += "# Where agents come from: \"herdr\", \"herdr-core\" (the Herdr desktop app), or \"auto\":\n# herdr-core when it is installed, else herdr.\n";
+        out += &format!("backend = {}\n", quote(self.backend.name()));
         out += "\n[herdr]\n# Default: herdr's own lookup (HERDR_SOCKET_PATH, HERDR_SESSION, default session).\n";
         out += &line(
             "socket",
@@ -401,12 +446,21 @@ impl Config {
             self.herdr.session.as_deref().map(quote),
             "\"work\"",
         );
+        out += "\n[herdr_core]\n# Default: HC_TERMINAL_SOCKET, else ~/.local/state/herdr-core/default/default.sock.\n";
+        out += &line(
+            "socket",
+            path(&self.herdr_core.socket),
+            "\"/path/to/default.sock\"",
+        );
+        out +=
+            "# The hc program, for the live terminal. Default: hc on PATH, else ~/.local/bin/hc.\n";
+        out += &line("program", path(&self.herdr_core.program), "\"/path/to/hc\"");
         out += "\n[api]\n# Default: $XDG_RUNTIME_DIR/kelpie/bridge.sock (Linux), ~/.kelpie/bridge.sock (macOS).\n";
         out += &line("socket", path(&self.api.socket), "\"/path/to/bridge.sock\"");
         out += &format!("event_buffer = {}\n", self.api.event_buffer);
-        out += "\n[sessions]\n# Lets the app start agents in new herdr workspaces or tabs.\n";
+        out += "\n[sessions]\n# Lets the app start agents in new workspaces or tabs (spaces and tabs in the desktop app).\n";
         out += &format!("enabled = {}\n", self.sessions.enabled);
-        out += "# Default: every agent herdr can start.\n";
+        out += "# Default: every agent the backend can start.\n";
         out += &line(
             "agents",
             self.sessions.agents.as_ref().map(|a| {
@@ -447,7 +501,7 @@ impl Config {
         );
         out += "\n[terminal]\n# Lets the app show a pane's live terminal and type into it.\n";
         out += &format!("enabled = {}\n", self.terminal.enabled);
-        out += "# Attaches to one terminal; {terminal_id} is replaced. Default: herdr terminal attach.\n";
+        out += "# Attaches to one terminal; {terminal_id} is replaced. Default: herdr terminal attach, or hc attach.\n";
         out += &line(
             "command",
             self.terminal.command.as_ref().map(|c| {

@@ -68,7 +68,7 @@ async fn live_status_changes_from_real_herdr() {
     let options = BridgeOptions {
         host_id: "acceptance".into(),
         host_label: "acceptance".into(),
-        herdr_socket: socket,
+        backend: kelpie_bridge::backend::BackendTarget::Herdr(socket),
         api_socket: api_socket.clone(),
         event_buffer: 256,
         sessions: Default::default(),
@@ -185,7 +185,7 @@ async fn terminal_attaches_to_a_real_herdr_pane() {
     let options = BridgeOptions {
         host_id: "acceptance".into(),
         host_label: "acceptance".into(),
-        herdr_socket: socket.clone(),
+        backend: kelpie_bridge::backend::BackendTarget::Herdr(socket.clone()),
         api_socket: api_socket.clone(),
         event_buffer: 256,
         sessions: Default::default(),
@@ -194,7 +194,7 @@ async fn terminal_attaches_to_a_real_herdr_pane() {
         revoked_file: None,
         // The real `herdr terminal attach`, without --takeover, finding the server through
         // HERDR_SOCKET_PATH.
-        terminal: TerminalPolicy::from_config(
+        terminal: TerminalPolicy::for_herdr(
             &TerminalConfig {
                 command: Some(vec![
                     std::env::var("HERDR_BIN").unwrap_or_else(|_| "herdr".into()),

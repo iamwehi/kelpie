@@ -163,7 +163,7 @@ async fn devices_get_encrypted_notices_that_follow_agents() {
     let options = BridgeOptions {
         host_id: "host-1".into(),
         host_label: "testbox".into(),
-        herdr_socket: herdr.path().to_owned(),
+        backend: kelpie_bridge::backend::BackendTarget::Herdr(herdr.path().to_owned()),
         api_socket: socket.clone(),
         event_buffer: 64,
         sessions: Default::default(),
@@ -330,7 +330,7 @@ async fn push_off_is_reported() {
     let options = BridgeOptions {
         host_id: "host-1".into(),
         host_label: "testbox".into(),
-        herdr_socket: herdr.path().to_owned(),
+        backend: kelpie_bridge::backend::BackendTarget::Herdr(herdr.path().to_owned()),
         api_socket: socket.clone(),
         event_buffer: 64,
         sessions: Default::default(),
@@ -420,7 +420,7 @@ async fn host_manager_registers_the_subscription_on_connect() {
     let options = BridgeOptions {
         host_id: "host-1".into(),
         host_label: "testbox".into(),
-        herdr_socket: herdr.path().to_owned(),
+        backend: kelpie_bridge::backend::BackendTarget::Herdr(herdr.path().to_owned()),
         api_socket: socket.clone(),
         event_buffer: 64,
         sessions: Default::default(),

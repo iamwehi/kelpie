@@ -1,9 +1,11 @@
-//! Client for the herdr socket API (newline-delimited JSON over a unix socket).
+//! Client for the herdr socket API (newline-delimited JSON over a unix socket), and, in [`hc`],
+//! for herdr-core's.
 //!
 //! See `docs/VERIFY.md` §1 for the protocol facts this crate relies on.
 
 mod client;
 pub mod generated;
+pub mod hc;
 pub mod launch;
 mod line;
 pub mod socket;

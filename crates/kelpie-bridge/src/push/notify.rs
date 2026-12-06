@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use kelpie_herdr::Client;
+use crate::backend::Backend;
 use kelpie_proto::{Agent, AgentStatus, Event, PushNotice};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
@@ -33,7 +33,7 @@ fn seen(agent: &Agent) -> Seen {
 /// Watches the bridge's agents until `shutdown`.
 pub(crate) async fn run(
     store: Arc<Store>,
-    herdr: Client,
+    herdr: Backend,
     push: Arc<Push>,
     shutdown: CancellationToken,
 ) {
@@ -67,7 +67,7 @@ pub(crate) async fn run(
 
 struct Watcher {
     store: Arc<Store>,
-    herdr: Client,
+    herdr: Backend,
     push: Arc<Push>,
     /// What each pane's last notification was about.
     notified: Arc<Mutex<HashMap<String, Seen>>>,
@@ -135,7 +135,7 @@ impl Watcher {
 /// it changed meanwhile.
 async fn notify_later(
     store: Arc<Store>,
-    herdr: Client,
+    herdr: Backend,
     push: Arc<Push>,
     notified: Arc<Mutex<HashMap<String, Seen>>>,
     pane_id: String,
@@ -146,7 +146,7 @@ async fn notify_later(
         return;
     }
     let excerpt = if expected.0 == AgentStatus::Blocked && push.policy().excerpt {
-        match herdr.pane_read(&pane_id, None).await {
+        match herdr.read(&pane_id, None).await {
             Ok(read) => excerpt(&read.text),
             Err(error) => {
                 tracing::debug!(pane = %pane_id, %error, "no screen excerpt for the notification");

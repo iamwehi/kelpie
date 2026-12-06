@@ -211,7 +211,7 @@ impl Bridge {
         let options = BridgeOptions {
             host_id: "ssh-host".into(),
             host_label: "sshbox".into(),
-            herdr_socket: herdr.path().to_owned(),
+            backend: kelpie_bridge::backend::BackendTarget::Herdr(herdr.path().to_owned()),
             api_socket: socket.clone(),
             event_buffer: 64,
             sessions: Default::default(),

@@ -16,7 +16,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kelpie_herdr::generated::success_response::PaneInfo;
 use kelpie_proto::{
     MAX_TRANSCRIPT_TEXT, MAX_TRANSCRIPT_TOOL_TEXT, TranscriptBranch, TranscriptItem,
 };
@@ -24,8 +23,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Located, Page, TranscriptError, clip, content_text, file_inside, reported_id, reported_path,
-    tool_call,
+    AgentPane, Located, Page, TranscriptError, clip, content_text, file_inside, reported_id,
+    reported_path, tool_call,
 };
 
 /// `$PI_CODING_AGENT_DIR`, else `~/.pi/agent`.
@@ -38,7 +37,7 @@ pub(super) fn default_dir() -> Option<PathBuf> {
 
 /// Finds the session file of the pi in `pane`: herdr's pi integration reports its path (or, in
 /// other versions, its id, which ends the file's name).
-pub(super) fn locate(dir: &Path, pane: &PaneInfo) -> Result<Located, TranscriptError> {
+pub(super) fn locate(dir: &Path, pane: &AgentPane) -> Result<Located, TranscriptError> {
     let sessions = dir.join("sessions");
     if let Some(path) = reported_path(pane) {
         return file_inside(&sessions, path).ok_or(TranscriptError::NotFound);
@@ -302,6 +301,7 @@ fn entry_items(entry: &Entry, out: &mut Vec<TranscriptItem>) {
 
 #[cfg(test)]
 mod tests {
+    use kelpie_herdr::generated::success_response::PaneInfo;
     use std::io::Write;
 
     use serde_json::json;
@@ -532,13 +532,13 @@ mod tests {
         fs::create_dir_all(&project).unwrap();
         let file = project.join("2026-12-05T10-00-00-000Z_0a1b-2c.jsonl");
         fs::write(&file, "").unwrap();
-        let pane = |kind: &str, value: &str| -> PaneInfo {
-            serde_json::from_value(json!({
+        let pane = |kind: &str, value: &str| -> AgentPane {
+            AgentPane::herdr(serde_json::from_value::<PaneInfo>(json!({
                 "pane_id": "w1:p1", "terminal_id": "t", "workspace_id": "w1", "tab_id": "w1:t1",
                 "focused": false, "agent_status": "idle", "revision": 0, "agent": "pi",
                 "agent_session": {"source": "hook", "agent": "pi", "kind": kind, "value": value},
             }))
-            .unwrap()
+            .unwrap())
         };
         let by_path = locate(home.path(), &pane("path", file.to_str().unwrap())).unwrap();
         assert_eq!(by_path.session, "2026-12-05T10-00-00-000Z_0a1b-2c");

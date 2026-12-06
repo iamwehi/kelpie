@@ -488,6 +488,7 @@ mod tests {
                 connected: true,
                 version: None,
                 error: None,
+                server: None,
             },
             capabilities: vec!["events".into()],
             max_upload_bytes: None,
@@ -634,6 +635,7 @@ mod tests {
             connected: false,
             version: None,
             error: Some("down".into()),
+            server: None,
         };
         let herdr_json = serde_json::to_string(&herdr).unwrap();
         let good = format!(

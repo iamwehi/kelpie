@@ -60,7 +60,16 @@ pub struct HerdrStatus {
     /// Why the bridge is not connected, if it is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Which program the bridge gets agents from: [`SERVER_HERDR`] or [`SERVER_HERDR_CORE`].
+    /// Absent from bridges before 0.2, which only know herdr.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
+
+/// [`HerdrStatus::server`]: herdr, the terminal multiplexer.
+pub const SERVER_HERDR: &str = "herdr";
+/// [`HerdrStatus::server`]: herdr-core (`hc`), behind the Herdr desktop app.
+pub const SERVER_HERDR_CORE: &str = "herdr-core";
 
 /// Agent status as Kelpie presents it.
 ///
@@ -507,6 +516,7 @@ mod tests {
                 connected: false,
                 version: None,
                 error: Some("down".into()),
+                server: None,
             }),
             Event::Resync,
         ] {
@@ -631,6 +641,7 @@ mod tests {
                 connected: true,
                 version: None,
                 error: None,
+                server: None,
             })
             .unwrap(),
             serde_json::json!({"connected": true})

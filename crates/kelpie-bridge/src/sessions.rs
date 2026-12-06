@@ -4,32 +4,38 @@
 //! A session is a new herdr workspace (or a new tab in an existing one) whose shell starts one of
 //! the agents herdr supports. The app can only pick from that fixed list, never a command line.
 //! Closing removes the agent's pane, and with it its tab or workspace when nothing else is there.
+//! On herdr-core the same happens in the desktop app's spaces and tabs (see [`crate::sessions_core`]).
 
 use std::path::{Path, PathBuf};
 
 use kelpie_herdr::{
-    CallError, Client, Created,
+    CallError, Client, Created, hc,
     launch::{self, AGENT_KINDS, StartError, Started, Timing},
 };
 use kelpie_proto::{MAX_INPUT_TEXT, NewSession, SessionOptions, SessionStarted, WorkspaceRef};
 use rand::RngExt;
 
-use crate::config::SessionsConfig;
+use crate::{
+    backend::{Backend, BackendError},
+    config::SessionsConfig,
+    sessions_core::{self, CORE_AGENTS},
+};
 
-const MAX_DIRECTORIES: usize = 12;
+pub(crate) const MAX_DIRECTORIES: usize = 12;
 
 /// Which agents the app may start; none means sessions are off.
 #[derive(Debug, Clone)]
 pub struct SessionPolicy {
-    agents: Vec<String>,
+    /// `None`: every agent the backend can start.
+    agents: Option<Vec<String>>,
     timing: Timing,
 }
 
 impl Default for SessionPolicy {
-    /// Every agent herdr can start.
+    /// Every agent the backend can start.
     fn default() -> Self {
         Self {
-            agents: AGENT_KINDS.iter().map(|k| (*k).to_owned()).collect(),
+            agents: None,
             timing: Timing::default(),
         }
     }
@@ -39,17 +45,16 @@ impl SessionPolicy {
     pub fn from_config(config: &SessionsConfig) -> Self {
         match (config.enabled, &config.agents) {
             (false, _) => Self::disabled(),
-            (true, Some(agents)) => Self {
+            (true, agents) => Self {
                 agents: agents.clone(),
                 ..Self::default()
             },
-            (true, None) => Self::default(),
         }
     }
 
     pub fn disabled() -> Self {
         Self {
-            agents: Vec::new(),
+            agents: Some(Vec::new()),
             ..Self::default()
         }
     }
@@ -60,7 +65,23 @@ impl SessionPolicy {
     }
 
     pub fn enabled(&self) -> bool {
-        !self.agents.is_empty()
+        self.agents.as_ref().is_none_or(|a| !a.is_empty())
+    }
+
+    /// The agents the app may start on `backend`.
+    pub(crate) fn agents(&self, backend: &Backend) -> Vec<String> {
+        let supported: Vec<&str> = match backend {
+            Backend::Herdr(_) => AGENT_KINDS.to_vec(),
+            Backend::Core(_) => CORE_AGENTS.iter().map(|(name, _)| *name).collect(),
+        };
+        match &self.agents {
+            Some(agents) => agents
+                .iter()
+                .filter(|a| supported.contains(&a.as_str()))
+                .cloned()
+                .collect(),
+            None => supported.into_iter().map(str::to_owned).collect(),
+        }
     }
 }
 
@@ -81,20 +102,45 @@ pub(crate) enum SessionError {
     NoPane,
     #[error("only panes running an agent can be closed from the app")]
     NotAnAgent,
+    #[error("{0} is not installed on this host")]
+    NotInstalled(String),
     #[error(transparent)]
     Start(StartError),
     #[error(transparent)]
-    Herdr(#[from] CallError),
+    Backend(#[from] BackendError),
+}
+
+impl From<CallError> for SessionError {
+    fn from(e: CallError) -> Self {
+        Self::Backend(e.into())
+    }
+}
+
+impl From<hc::CallError> for SessionError {
+    fn from(e: hc::CallError) -> Self {
+        Self::Backend(e.into())
+    }
 }
 
 /// Suggestions for the "new session" form.
 pub(crate) async fn options(
-    herdr: &Client,
+    backend: &Backend,
     policy: &SessionPolicy,
 ) -> Result<SessionOptions, SessionError> {
     if !policy.enabled() {
         return Err(SessionError::Disabled);
     }
+    let agents = policy.agents(backend);
+    match backend {
+        Backend::Herdr(herdr) => herdr_options(herdr, agents).await,
+        Backend::Core(core) => sessions_core::options(core, agents).await,
+    }
+}
+
+async fn herdr_options(
+    herdr: &Client,
+    agents: Vec<String>,
+) -> Result<SessionOptions, SessionError> {
     let home = home_dir();
     let panes = herdr.pane_list().await?;
     let mut directories: Vec<String> = Vec::new();
@@ -121,7 +167,7 @@ pub(crate) async fn options(
         })
         .collect();
     Ok(SessionOptions {
-        agents: policy.agents.clone(),
+        agents,
         directories,
         home: home_text,
         workspaces,
@@ -130,22 +176,36 @@ pub(crate) async fn options(
 
 /// Creates the workspace or tab, starts the agent and sends the first prompt when it is ready.
 pub(crate) async fn start(
-    herdr: &Client,
+    backend: &Backend,
     policy: &SessionPolicy,
     request: NewSession,
 ) -> Result<SessionStarted, SessionError> {
     if !policy.enabled() {
         return Err(SessionError::Disabled);
     }
-    if !policy.agents.contains(&request.agent) {
+    if !policy.agents(backend).contains(&request.agent) {
         return Err(SessionError::AgentNotAllowed(request.agent));
     }
-    let prompt = request.prompt.filter(|p| !p.trim().is_empty());
+    let prompt = request.prompt.clone().filter(|p| !p.trim().is_empty());
     if prompt.as_ref().is_some_and(|p| p.len() > MAX_INPUT_TEXT) {
         return Err(SessionError::PromptTooLong);
     }
     let cwd = resolve_directory(&request.cwd, &home_dir())?;
     let cwd_text = cwd.to_string_lossy().into_owned();
+    let herdr = match backend {
+        Backend::Herdr(herdr) => herdr,
+        Backend::Core(core) => {
+            return sessions_core::start(
+                core,
+                &request.agent,
+                &cwd_text,
+                request.workspace_id.as_deref(),
+                prompt.as_deref(),
+                policy.timing.ready,
+            )
+            .await;
+        }
+    };
 
     let created = match &request.workspace_id {
         Some(workspace) => herdr
@@ -208,7 +268,11 @@ pub(crate) enum Closed {
 /// Closes the agent in `pane_id`: its pane, or the smallest tab or workspace holding nothing
 /// else, so a session started from the app leaves nothing behind. Panes without an agent (plain
 /// shells) are refused.
-pub(crate) async fn close(herdr: &Client, pane_id: &str) -> Result<Closed, SessionError> {
+pub(crate) async fn close(backend: &Backend, pane_id: &str) -> Result<Closed, SessionError> {
+    let herdr = match backend {
+        Backend::Herdr(herdr) => herdr,
+        Backend::Core(core) => return sessions_core::close(core, pane_id).await,
+    };
     let panes = herdr.pane_list().await?;
     let pane = panes
         .iter()
@@ -318,13 +382,27 @@ mod tests {
 
     #[test]
     fn policy_from_config() {
+        let herdr = Backend::Herdr(Client::new("/nowhere"));
+        let core = Backend::Core(hc::Client::new("/nowhere"));
         let mut config = SessionsConfig::default();
         assert_eq!(
-            SessionPolicy::from_config(&config).agents,
-            SessionPolicy::default().agents
+            SessionPolicy::from_config(&config).agents(&herdr),
+            AGENT_KINDS
         );
-        config.agents = Some(vec!["claude".into()]);
-        assert_eq!(SessionPolicy::from_config(&config).agents, ["claude"]);
+        assert_eq!(
+            SessionPolicy::from_config(&config).agents(&core).len(),
+            CORE_AGENTS.len()
+        );
+        config.agents = Some(vec!["claude".into(), "letta".into()]);
+        assert_eq!(
+            SessionPolicy::from_config(&config).agents(&herdr),
+            ["claude", "letta"]
+        );
+        // herdr-core cannot start letta.
+        assert_eq!(
+            SessionPolicy::from_config(&config).agents(&core),
+            ["claude"]
+        );
         config.enabled = false;
         assert!(!SessionPolicy::from_config(&config).enabled());
     }
