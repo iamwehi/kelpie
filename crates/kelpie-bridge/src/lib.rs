@@ -1,6 +1,8 @@
-//! `kelpie-bridge`: exposes the agents of a local herdr session over the Kelpie API.
+//! `kelpie-bridge`: exposes the agents of a local herdr session, or of herdr-core (the Herdr
+//! desktop app), over the Kelpie API.
 
 mod api;
+pub mod backend;
 pub mod config;
 pub mod devices;
 pub mod doctor;
@@ -11,8 +13,10 @@ pub mod push;
 pub mod revocation;
 mod server;
 pub mod sessions;
+mod sessions_core;
 mod state;
 mod sync;
+mod sync_core;
 pub mod terminal;
 pub mod transcript;
 pub mod uploads;

@@ -71,7 +71,7 @@ async fn a_revoked_device_loses_notifications_connections_and_access() {
     let options = BridgeOptions {
         host_id: "host-1".into(),
         host_label: "testbox".into(),
-        herdr_socket: herdr.path().to_owned(),
+        backend: kelpie_bridge::backend::BackendTarget::Herdr(herdr.path().to_owned()),
         api_socket: socket.clone(),
         event_buffer: 64,
         sessions: Default::default(),

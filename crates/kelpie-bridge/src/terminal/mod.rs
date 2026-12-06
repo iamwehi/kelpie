@@ -1,5 +1,6 @@
 //! The live terminal: `GET /v1/panes/{id}/terminal` upgrades to a WebSocket that carries a
-//! pseudo-terminal running `herdr terminal attach <terminal_id>` (`docs/VERIFY.md` §1.6–1.7).
+//! pseudo-terminal running `herdr terminal attach <terminal_id>` (`docs/VERIFY.md` §1.6–1.7), or
+//! `hc attach <terminal>` on herdr-core.
 //!
 //! Binary frames are the terminal's bytes in both directions; text frames are
 //! [`TerminalControl`] messages. The bridge never looks at, or logs, what passes through.
@@ -10,7 +11,7 @@ use std::{ffi::OsString, process::ExitStatus, sync::Arc, time::Duration};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
 use futures_util::{SinkExt, StreamExt};
-use kelpie_herdr::{CallError, Client, socket};
+use kelpie_herdr::{hc, socket};
 use kelpie_proto::{TERMINAL_COLS, TERMINAL_ROWS, TerminalControl};
 use tokio::{
     process::Child,
@@ -18,7 +19,10 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{DEFAULT_TERMINAL_COMMAND, HerdrConfig, TerminalConfig};
+use crate::{
+    backend::{self, Backend, BackendError, BackendTarget},
+    config::{Config, DEFAULT_TERMINAL_COMMAND, HerdrConfig, TerminalConfig},
+};
 
 pub(crate) use pty::Launch;
 
@@ -38,13 +42,43 @@ pub struct TerminalPolicy {
 
 impl Default for TerminalPolicy {
     fn default() -> Self {
-        Self::from_config(&TerminalConfig::default(), &HerdrConfig::default())
+        Self::for_herdr(&TerminalConfig::default(), &HerdrConfig::default())
     }
 }
 
 impl TerminalPolicy {
+    /// The command from `[terminal]`, else the backend's own attach command.
+    pub fn from_config(config: &Config, backend: &BackendTarget) -> Self {
+        match backend {
+            BackendTarget::Herdr(_) => Self::for_herdr(&config.terminal, &config.herdr),
+            BackendTarget::HerdrCore(_) => Self::for_core(config),
+        }
+    }
+
+    /// `hc attach`, pointed at the core named in `[herdr_core]`.
+    fn for_core(config: &Config) -> Self {
+        let command = match &config.terminal.command {
+            Some(command) => command.clone(),
+            None => {
+                let program = backend::hc_program(config.herdr_core.program.as_deref())
+                    .map_or_else(|| "hc".to_owned(), |p| p.to_string_lossy().into_owned());
+                vec![program, "attach".into(), "{terminal_id}".into()]
+            }
+        };
+        let mut env = Vec::new();
+        if let Some(path) = &config.herdr_core.socket {
+            env.push((hc::socket::ENV_SOCKET.into(), path.clone().into()));
+        }
+        Self {
+            enabled: config.terminal.enabled,
+            command,
+            env,
+            open: Arc::new(Semaphore::new(config.terminal.max_open)),
+        }
+    }
+
     /// The command from `[terminal]`, pointed at the herdr server named in `[herdr]`.
-    pub fn from_config(config: &TerminalConfig, herdr: &HerdrConfig) -> Self {
+    pub fn for_herdr(config: &TerminalConfig, herdr: &HerdrConfig) -> Self {
         let command = match &config.command {
             Some(command) => command.clone(),
             None => {
@@ -120,7 +154,7 @@ pub enum TerminalError {
     #[error("too many terminals are open on this host; close one first")]
     TooMany,
     #[error(transparent)]
-    Herdr(#[from] CallError),
+    Backend(#[from] BackendError),
     #[error("cannot start {program:?}: {source}")]
     Spawn {
         program: String,
@@ -144,7 +178,7 @@ pub(crate) fn valid_size(cols: u16, rows: u16) -> bool {
 /// Starts the attach command for `pane_id`'s terminal. Done before the WebSocket upgrade, so
 /// every failure is an ordinary HTTP error.
 pub(crate) async fn open(
-    herdr: &Client,
+    herdr: &Backend,
     policy: &TerminalPolicy,
     pane_id: &str,
     cols: u16,
@@ -162,13 +196,30 @@ pub(crate) async fn open(
             return Err(TerminalError::TooMany);
         }
     };
-    let pane = herdr.pane_get(pane_id).await?;
-    let launch = policy.launch(&pane.terminal_id);
+    let terminal_id = match herdr {
+        Backend::Herdr(herdr) => {
+            herdr
+                .pane_get(pane_id)
+                .await
+                .map_err(BackendError::from)?
+                .terminal_id
+        }
+        Backend::Core(core) => {
+            let terminal = core.get(pane_id).await.map_err(BackendError::from)?;
+            if !terminal.is_live() {
+                return Err(
+                    BackendError::Unsupported("the agent's terminal has finished".into()).into(),
+                );
+            }
+            terminal.address
+        }
+    };
+    let launch = policy.launch(&terminal_id);
     let (pty, child) = pty::spawn(&launch, cols, rows).map_err(|source| TerminalError::Spawn {
         program: launch.argv.first().cloned().unwrap_or_default(),
         source,
     })?;
-    tracing::info!(pane = %pane_id, terminal = %pane.terminal_id, cols, rows, "terminal opened");
+    tracing::info!(pane = %pane_id, terminal = %terminal_id, cols, rows, "terminal opened");
     Ok(Opened {
         pty,
         child,

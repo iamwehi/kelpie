@@ -212,6 +212,9 @@ pub struct HostStateRecord {
     pub status: ConnectionStatus,
     /// The bridge reaches herdr.
     pub herdr_connected: bool,
+    /// What the bridge gets agents from: `herdr` or `herdr-core`; `None` from older bridges
+    /// (herdr).
+    pub herdr_server: Option<String>,
     /// Every hop is post-quantum; unknown until connected.
     pub post_quantum: Option<bool>,
     /// The app may start agents on this host.
@@ -496,6 +499,7 @@ impl hosts::Listener for ListenerAdapter {
                         HostStatus::Error(message) => ConnectionStatus::Failed { message },
                     },
                     herdr_connected: h.herdr_connected,
+                    herdr_server: h.herdr_server,
                     post_quantum: h.post_quantum,
                     sessions: h.sessions,
                     close: h.close,

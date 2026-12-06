@@ -1,10 +1,10 @@
 # Kelpie
 
-Monitor and drive coding agents running in [herdr](https://herdr.dev) on several machines, from an
-Android phone.
+Monitor and drive coding agents running in [herdr](https://herdr.dev), or in the Herdr desktop
+app, on several machines, from an Android phone.
 
 - **kelpie-bridge** (Rust) runs on each machine (Linux x86_64/aarch64, macOS aarch64), talks to herdr's
-  socket API, and serves a small HTTP API on a unix socket that the app reaches over SSH
+  socket API (or herdr-core's, behind the desktop app), and serves a small HTTP API on a unix socket that the app reaches over SSH
   (post-quantum key exchange preferred).
 - **The Android app** (Kotlin, Jetpack Compose, Material 3) shows every agent on every paired machine,
   receives UnifiedPush notifications when an agent is blocked, done or failing, lets you reply, and
@@ -20,7 +20,7 @@ sessions, tablet and foldable layouts).
 | Path | What |
 |---|---|
 | `crates/kelpie-proto` | Bridge API types (v1) |
-| `crates/kelpie-herdr` | herdr socket client |
+| `crates/kelpie-herdr` | herdr and herdr-core socket clients |
 | `crates/kelpie-bridge` | Bridge daemon and CLI |
 | `crates/kelpie-core` | Client library for the app (UniFFI): transports, host manager, terminal |
 | `crates/kelpie-cli` | Desktop test client |
@@ -59,15 +59,37 @@ kelpie-bridge pair                           # add --via user@jump:22 for a jump
 shows its own key: paste it into the waiting `pair`, which adds it to `~/.ssh/authorized_keys`
 restricted to forwarding, so the phone can reach the bridge but never gets a shell.
 
+### herdr or the Herdr desktop app
+
+herdr and the Herdr desktop app are separate programs: the desktop app runs its terminals in
+herdr-core (`hc`), with its own socket. The bridge talks to one of them, chosen in `config.toml`:
+
+```toml
+backend = "auto"    # "herdr", "herdr-core", or "auto": herdr-core when it is installed, else herdr
+
+[herdr_core]
+# socket = "/path/to/default.sock"   # default: ~/.local/state/herdr-core/default/default.sock
+# program = "/path/to/hc"            # for the live terminal; default: hc on PATH, else ~/.local/bin/hc
+```
+
+With herdr-core, the app shows every terminal whose program reports a status, under the desktop
+app's space and tab names; sessions started from the phone open as new spaces or tabs there, and
+the live terminal is `hc attach`. Only Claude Code's conversations can be shown as messages there
+(the others need herdr's integrations); the rest show the terminal. `kelpie-bridge doctor` says
+which one the bridge uses and whether it answers.
+
+### Sessions, files, transcripts, notifications
+
 The app's "+" starts a new agent session on a host: a new herdr workspace (or a tab in an existing
-one) in a directory you pick, with an optional first message. "Close session" in an agent's menu
+one; on herdr-core a space or tab in the desktop app) in a directory you pick, with an optional
+first message. "Close session" in an agent's menu
 stops it and closes its pane (and its tab or workspace, if nothing else is open there). To turn
 starting sessions off or limit the agents, edit the bridge's `config.toml`:
 
 ```toml
 [sessions]
 enabled = true
-agents = ["claude", "codex"]    # default: every agent herdr can start
+agents = ["claude", "codex"]    # default: every agent the backend can start
 ```
 
 The paperclip next to the reply field sends an image or file to the host and puts its path there

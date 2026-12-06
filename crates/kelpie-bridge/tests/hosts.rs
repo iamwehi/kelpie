@@ -81,7 +81,7 @@ impl Bridge {
             BridgeOptions {
                 host_id: id.into(),
                 host_label: format!("{id}-label"),
-                herdr_socket: herdr.path().to_owned(),
+                backend: kelpie_bridge::backend::BackendTarget::Herdr(herdr.path().to_owned()),
                 api_socket: socket.clone(),
                 event_buffer: 64,
                 sessions: Default::default(),
@@ -248,7 +248,7 @@ async fn refuses_a_different_bridge_and_recovers_when_a_bridge_returns() {
         BridgeOptions {
             host_id: "later".into(),
             host_label: "later".into(),
-            herdr_socket: herdr.path().to_owned(),
+            backend: kelpie_bridge::backend::BackendTarget::Herdr(herdr.path().to_owned()),
             api_socket: later,
             event_buffer: 64,
             sessions: Default::default(),

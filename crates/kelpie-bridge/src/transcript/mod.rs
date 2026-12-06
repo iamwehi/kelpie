@@ -13,7 +13,8 @@
 //! | `hermes` | SQLite | [`hermes`] |
 //!
 //! Which conversation belongs to a pane comes from herdr (`agent_session`, reported by herdr's
-//! agent integrations) or, for Claude Code, from its own bookkeeping. When there is no adapter or
+//! agent integrations) or, for Claude Code, from its own bookkeeping (which is all there is on
+//! herdr-core: its other agents can only be shown as a terminal). When there is no adapter or
 //! no record, the request fails with 404 and the app shows the terminal instead.
 //!
 //! These formats are internal to the agents and change: adapters skip whatever they do not
@@ -26,13 +27,18 @@ use std::{
 };
 
 use kelpie_herdr::{
-    CallError, Client,
+    CallError,
     generated::success_response::{AgentSessionRefKind, PaneInfo},
+    hc,
 };
 use kelpie_proto::{MAX_TRANSCRIPT_ITEMS, Transcript, TranscriptBranch, TranscriptItem};
 use serde_json::Value;
 
-use crate::config::TranscriptsConfig;
+use crate::{
+    backend::{Backend, BackendError},
+    config::TranscriptsConfig,
+    sync_core::agent_kind,
+};
 
 pub mod claude;
 pub mod codex;
@@ -151,7 +157,75 @@ pub(crate) enum TranscriptError {
     #[error("cannot read the agent's database: {0}")]
     Database(#[from] rusqlite::Error),
     #[error(transparent)]
-    Herdr(#[from] CallError),
+    Backend(#[from] BackendError),
+}
+
+impl From<CallError> for TranscriptError {
+    fn from(e: CallError) -> Self {
+        Self::Backend(e.into())
+    }
+}
+
+impl From<hc::CallError> for TranscriptError {
+    fn from(e: hc::CallError) -> Self {
+        Self::Backend(e.into())
+    }
+}
+
+/// What the adapters need to know of an agent's pane, from either backend.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct AgentPane {
+    pub(crate) pane_id: String,
+    /// Kelpie's name of the agent (`claude`, `codex`, ...).
+    pub(crate) agent: Option<String>,
+    /// The conversation, as the agent's integration reported it to herdr.
+    pub(crate) session: Option<SessionRef>,
+    pub(crate) cwd: Option<String>,
+    pub(crate) foreground_cwd: Option<String>,
+    /// The foreground processes, when already known (herdr-core); else asked of herdr.
+    pub(crate) pids: Option<Vec<u32>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SessionRef {
+    Id(String),
+    Path(String),
+}
+
+impl AgentPane {
+    pub(crate) fn herdr(pane: PaneInfo) -> Self {
+        Self {
+            agent: pane.agent,
+            session: pane.agent_session.map(|s| match s.kind {
+                AgentSessionRefKind::Id => SessionRef::Id(s.value),
+                AgentSessionRefKind::Path => SessionRef::Path(s.value),
+            }),
+            cwd: pane.cwd,
+            foreground_cwd: pane.foreground_cwd,
+            pids: None,
+            pane_id: pane.pane_id,
+        }
+    }
+
+    pub(crate) fn core(terminal: hc::Terminal) -> Self {
+        let foreground = terminal.foreground.as_ref();
+        Self {
+            agent: terminal
+                .status
+                .as_ref()
+                .map(|s| agent_kind(s.app.as_deref().unwrap_or("agent"))),
+            session: None,
+            cwd: Some(terminal.cwd.clone()).filter(|c| !c.is_empty()),
+            foreground_cwd: foreground.map(|f| f.cwd.clone()).filter(|c| !c.is_empty()),
+            pids: Some(
+                foreground
+                    .and_then(|f| u32::try_from(f.pid).ok())
+                    .into_iter()
+                    .collect(),
+            ),
+            pane_id: terminal.address,
+        }
+    }
 }
 
 /// A conversation and the file (or database) that holds it.
@@ -204,7 +278,7 @@ fn item_id(item: &TranscriptItem) -> Option<&str> {
 /// conversation when there is no cursor or it belongs to another conversation. `branch` asks for
 /// another branch than the one the agent is on (see [`TranscriptBranch`]).
 pub(crate) async fn read(
-    herdr: &Client,
+    herdr: &Backend,
     policy: &TranscriptPolicy,
     pane_id: &str,
     after: Option<&str>,
@@ -213,7 +287,10 @@ pub(crate) async fn read(
     if !policy.enabled() {
         return Err(TranscriptError::Disabled);
     }
-    let pane = herdr.pane_get(pane_id).await?;
+    let pane = match herdr {
+        Backend::Herdr(client) => AgentPane::herdr(client.pane_get(pane_id).await?),
+        Backend::Core(client) => AgentPane::core(client.get(pane_id).await?),
+    };
     let agent = pane.agent.clone().ok_or(TranscriptError::NoAgent)?;
     let unsupported = || TranscriptError::Unsupported(agent.clone());
     type Reader = fn(&Located, Option<&str>, Option<&str>) -> Result<Page, TranscriptError>;
@@ -277,20 +354,19 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// The session id herdr reports for `pane`, if it reports one by id.
-fn reported_id(pane: &PaneInfo) -> Option<&str> {
-    pane.agent_session
-        .as_ref()
-        .filter(|session| session.kind == AgentSessionRefKind::Id)
-        .map(|session| session.value.as_str())
-        .filter(|id| is_session_id(id))
+fn reported_id(pane: &AgentPane) -> Option<&str> {
+    match &pane.session {
+        Some(SessionRef::Id(id)) if is_session_id(id) => Some(id),
+        _ => None,
+    }
 }
 
 /// The transcript file herdr reports for `pane`, if it reports one by path.
-fn reported_path(pane: &PaneInfo) -> Option<&Path> {
-    pane.agent_session
-        .as_ref()
-        .filter(|session| session.kind == AgentSessionRefKind::Path)
-        .map(|session| Path::new(&session.value))
+fn reported_path(pane: &AgentPane) -> Option<&Path> {
+    match &pane.session {
+        Some(SessionRef::Path(path)) => Some(Path::new(path)),
+        _ => None,
+    }
 }
 
 /// A transcript named by its path, accepted only as a `.jsonl` file inside `root`: the path
