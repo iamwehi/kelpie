@@ -41,12 +41,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.iamwehi.kelpie.R
+import io.github.iamwehi.kelpie.ui.session.SHELL
 import io.github.iamwehi.kelpie.data.HostsRepository
 import io.github.iamwehi.kelpie.data.UiPreferences
 import io.github.iamwehi.kelpie.push.Notifier
@@ -56,6 +56,7 @@ import io.github.iamwehi.kelpie.ui.theme.MetaStyle
 import io.github.iamwehi.kelpie.ui.title
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import io.github.iamwehi.kelpie.ui.theme.Mono
 
 /**
  * One agent: its conversation (or, when the host has no transcript for it or the user asks, its
@@ -80,6 +81,7 @@ fun AgentScreen(
     val scroll = rememberScrollState()
     val colors = LocalKelpieColors.current
     val chat by vm.chat.state.collectAsStateWithLifecycle()
+    val answering by vm.answering.collectAsStateWithLifecycle()
     // The conversation when there is one; the terminal as a fallback, or when asked for.
     var preferTerminal by rememberSaveable { mutableStateOf(false) }
     val showChat = chat.available && !preferTerminal
@@ -122,7 +124,8 @@ fun AgentScreen(
                     }
                 },
                 actions = {
-                    state.agent?.let { StatusChip(it.status, Modifier.padding(end = 4.dp)) }
+                    // A plain shell has no status to tell.
+                    state.agent?.takeIf { it.agent != SHELL }?.let { StatusChip(it.status, Modifier.padding(end = 4.dp)) }
                     if (chat.available) {
                         IconButton(onClick = { preferTerminal = !preferTerminal }) {
                             Icon(
@@ -164,6 +167,8 @@ fun AgentScreen(
                     status = state.agent?.status,
                     screen = state.output,
                     onKey = { vm.send(null, listOf(it)) },
+                    answering = answering,
+                    onAnswer = vm::answer,
                     onBranch = vm::showBranch,
                     onShowTerminal = { preferTerminal = true },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -177,7 +182,7 @@ fun AgentScreen(
                 SelectionContainer(Modifier.verticalScroll(scroll).horizontalScroll(rememberScrollState())) {
                     Text(
                         state.output ?: stringResource(R.string.loading_output),
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = Mono,
                         style = MaterialTheme.typography.bodySmall,
                         softWrap = false,
                         modifier = Modifier.padding(14.dp),
@@ -192,7 +197,9 @@ fun AgentScreen(
         AlertDialog(
             onDismissRequest = { confirming = false },
             title = { Text(stringResource(R.string.close_session_title, name)) },
-            text = { Text(stringResource(R.string.close_session_text)) },
+            text = {
+                Text(stringResource(if (state.agent?.agent == SHELL) R.string.close_shell_text else R.string.close_session_text))
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirming = false

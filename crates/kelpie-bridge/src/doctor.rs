@@ -1,8 +1,9 @@
 //! `kelpie-bridge doctor`: checks what the app needs on this machine and explains each problem
 //! in plain words, with what to do about it.
 //!
-//! The checks only read: the configuration, herdr's and the bridge's sockets, sshd (a connection
-//! that does not log in), `sshd_config` as far as it is readable, and `authorized_keys`.
+//! The checks only read: the configuration, herdr's (or herdr-core's) and the bridge's sockets,
+//! sshd (a connection that does not log in), `sshd_config` as far as it is readable, and
+//! `authorized_keys`.
 
 use std::{
     fmt, fs,
@@ -14,12 +15,12 @@ use std::{
 
 use kelpie_core::{BridgeClient, ssh, transport::UnixConnector};
 use kelpie_herdr::{
-    Client,
-    socket::SocketLookup,
+    Client, hc,
     version::{self, Compatibility},
 };
 
 use crate::{
+    backend::BackendTarget,
     config::{Config, ConfigError},
     devices::{self, KEY_OPTIONS},
     push, revocation,
@@ -120,7 +121,7 @@ pub async fn run(options: &DoctorOptions) -> Vec<Finding> {
                     config.host_label
                 ),
             ));
-            findings.push(check_herdr(&config).await);
+            findings.push(check_backend(&config).await);
             findings.extend(check_bridge(&config).await);
             findings.extend(check_push(&config, &options.config_path));
         }
@@ -146,19 +147,54 @@ pub async fn run(options: &DoctorOptions) -> Vec<Finding> {
     findings
 }
 
-async fn check_herdr(config: &Config) -> Finding {
-    let lookup = SocketLookup {
-        path: config.herdr.socket.as_deref(),
-        session: config.herdr.session.as_deref(),
-    };
-    let Some(socket) = kelpie_herdr::socket::resolve(&lookup) else {
-        return Finding::fail(
+async fn check_backend(config: &Config) -> Finding {
+    match BackendTarget::from_config(config) {
+        Some(BackendTarget::Herdr(socket)) => check_herdr(&socket).await,
+        Some(BackendTarget::HerdrCore(socket)) => check_core(&socket).await,
+        None => Finding::fail(
             "herdr",
-            "cannot tell where herdr's socket is (no home directory)",
-            "set [herdr] socket in the configuration",
-        );
-    };
-    let ping = tokio::time::timeout(ANSWER_WITHIN, Client::new(&socket).ping()).await;
+            "cannot tell where herdr's or herdr-core's socket is (no home directory)",
+            "set [herdr] socket or [herdr_core] socket in the configuration",
+        ),
+    }
+}
+
+async fn check_core(socket: &Path) -> Finding {
+    let hello = tokio::time::timeout(ANSWER_WITHIN, hc::Client::new(socket).hello()).await;
+    match hello {
+        Ok(Ok(hello)) if hello.generation == hc::GENERATION => Finding::ok(
+            "herdr-core",
+            format!("{} on {}", hello.version, socket.display()),
+        ),
+        Ok(Ok(hello)) => Finding::fail(
+            "herdr-core",
+            format!(
+                "{} speaks protocol generation {}; this bridge speaks {}",
+                hello.version,
+                hello.generation,
+                hc::GENERATION
+            ),
+            "update kelpie-bridge (or herdr-core)",
+        ),
+        Ok(Err(error)) => Finding::fail(
+            "herdr-core",
+            format!("no herdr-core answers on {} ({error})", socket.display()),
+            "open the Herdr app, or start the core: hc server start; to use herdr instead, set \
+             backend = \"herdr\" in the configuration",
+        ),
+        Err(_) => Finding::fail(
+            "herdr-core",
+            format!(
+                "herdr-core on {} did not answer within 3 s",
+                socket.display()
+            ),
+            "restart it: hc server restart",
+        ),
+    }
+}
+
+async fn check_herdr(socket: &Path) -> Finding {
+    let ping = tokio::time::timeout(ANSWER_WITHIN, Client::new(socket).ping()).await;
     let pong = match ping {
         Ok(Ok(pong)) => pong,
         Ok(Err(error)) => {
@@ -258,10 +294,11 @@ async fn check_bridge(config: &Config) -> Vec<Finding> {
                 Finding::fail(
                     "bridge",
                     format!(
-                        "running on {}, but not connected to herdr",
-                        socket.display()
+                        "running on {}, but not connected to {server}",
+                        socket.display(),
+                        server = info.herdr.server.as_deref().unwrap_or("herdr"),
                     ),
-                    "see the herdr line above; the bridge reconnects on its own",
+                    "see the line above; the bridge reconnects on its own",
                 )
             });
         }

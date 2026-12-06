@@ -212,6 +212,9 @@ pub struct HostStateRecord {
     pub status: ConnectionStatus,
     /// The bridge reaches herdr.
     pub herdr_connected: bool,
+    /// What the bridge gets agents from: `herdr` or `herdr-core`; `None` from older bridges
+    /// (herdr).
+    pub herdr_server: Option<String>,
     /// Every hop is post-quantum; unknown until connected.
     pub post_quantum: Option<bool>,
     /// The app may start agents on this host.
@@ -317,6 +320,7 @@ fn agent_record(host_id: String, host_label: String, agent: Agent) -> AgentRecor
         status: agent.status.into(),
         status_since_ms: agent.status_since_ms,
         workspace: agent.workspace_name,
+        workspace_id: agent.workspace_id,
         tab: agent.tab_name,
         pane_name: agent.pane_name,
     }
@@ -443,6 +447,8 @@ pub struct AgentRecord {
     pub status_since_ms: u64,
     /// herdr workspace name.
     pub workspace: String,
+    /// herdr workspace id: names can repeat, ids do not (on one host).
+    pub workspace_id: String,
     /// herdr tab name.
     pub tab: String,
     /// Pane name, if set.
@@ -496,6 +502,7 @@ impl hosts::Listener for ListenerAdapter {
                         HostStatus::Error(message) => ConnectionStatus::Failed { message },
                     },
                     herdr_connected: h.herdr_connected,
+                    herdr_server: h.herdr_server,
                     post_quantum: h.post_quantum,
                     sessions: h.sessions,
                     close: h.close,

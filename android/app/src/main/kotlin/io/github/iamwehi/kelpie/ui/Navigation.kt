@@ -173,6 +173,7 @@ fun KelpieNavigation(
                 ) {
                     InboxScreen(
                         repository,
+                        preferences,
                         selected = selectedAgent,
                         onOpen = { backStack.showDetail(AgentRoute(it.hostId, it.paneId)) },
                         onAddHost = { switchTo(HostsRoute); backStack.add(AddHostRoute) },
@@ -197,7 +198,13 @@ fun KelpieNavigation(
                         preferences,
                         initialHost = route.hostId,
                         onClose = ::back,
-                        onStarted = { s -> backStack.showDetail(AgentRoute(s.hostId, s.paneId, s.draft)) },
+                        onStarted = { s ->
+                            backStack.showDetail(AgentRoute(s.hostId, s.paneId, s.draft))
+                            // A shell is for typing in: straight to its terminal, when the host shows it.
+                            if (s.shell && repository.hostStates.value.any { it.id == s.hostId && it.terminal }) {
+                                backStack.add(TerminalRoute(s.hostId, s.paneId))
+                            }
+                        },
                     )
                 }
                 entry<TerminalRoute> { route ->

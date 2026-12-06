@@ -20,5 +20,7 @@ podman exec -u dev kelpie-host herdr pane run <pane id> kelpie-demo-agent   # pa
 ```
 
 Or start one from the app with "+": the container has a stand-in `claude` (not the real one; it
-only echoes, and asks a yes/no question when a message contains "ask"). Other agents are not
+only echoes, asks a yes/no question when a message contains "ask", and Claude Code's
+multiple-choice questions when it contains "question"; it keeps a Claude-style transcript, so the
+app shows its conversation as messages). Other agents are not
 installed, so starting them reports that they did not start.

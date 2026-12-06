@@ -13,6 +13,9 @@ import kotlinx.coroutines.flow.map
 /** Light or dark: as the device says, or fixed. */
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
+/** How the inbox splits its agents: by what they are doing, or by workspace. */
+enum class InboxGrouping { STATUS, WORKSPACE }
+
 /** Small UI choices worth remembering: settings, terminal text size, and what the last session used. */
 class UiPreferences(private val store: DataStore<Preferences>) {
     val themeMode: Flow<ThemeMode> = store.data.map { prefs ->
@@ -21,6 +24,14 @@ class UiPreferences(private val store: DataStore<Preferences>) {
 
     suspend fun setThemeMode(mode: ThemeMode) {
         store.edit { it[THEME] = mode.name }
+    }
+
+    val inboxGrouping: Flow<InboxGrouping> = store.data.map { prefs ->
+        prefs[GROUPING]?.let { name -> InboxGrouping.entries.firstOrNull { it.name == name } } ?: InboxGrouping.STATUS
+    }
+
+    suspend fun setInboxGrouping(grouping: InboxGrouping) {
+        store.edit { it[GROUPING] = grouping.name }
     }
 
     /** Ask before closing a session. */
@@ -56,6 +67,7 @@ class UiPreferences(private val store: DataStore<Preferences>) {
         const val MAX_FONT_SIZE = 28f
         private val FONT_SIZE = floatPreferencesKey("terminal_font_sp")
         private val THEME = stringPreferencesKey("theme_mode")
+        private val GROUPING = stringPreferencesKey("inbox_grouping")
         private val CONFIRM_CLOSE = booleanPreferencesKey("confirm_close")
         private fun agentKey(hostId: String) = stringPreferencesKey("session_agent_$hostId")
         private fun dirKey(hostId: String) = stringPreferencesKey("session_dir_$hostId")

@@ -7,12 +7,13 @@ use std::{
     sync::Arc,
 };
 
-use kelpie_herdr::{Client, socket::SocketLookup};
+use kelpie_proto::HerdrStatus;
 use tokio::net::UnixListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     api::{self, AppState, Identity},
+    backend::{Backend, BackendTarget},
     config::{Config, ConfigError},
     push::{self, Push, PushPolicy},
     revocation::{self, Revocations},
@@ -29,8 +30,8 @@ use crate::{
 pub struct BridgeOptions {
     pub host_id: String,
     pub host_label: String,
-    /// herdr's API socket.
-    pub herdr_socket: PathBuf,
+    /// Where agents come from: herdr's or herdr-core's socket.
+    pub backend: BackendTarget,
     /// Where to serve the API.
     pub api_socket: PathBuf,
     /// Events retained for resuming clients.
@@ -55,8 +56,11 @@ pub enum ServeError {
     /// Bad or missing configuration.
     #[error(transparent)]
     Config(#[from] ConfigError),
-    /// herdr's socket could not be located.
-    #[error("cannot locate herdr's socket (no home directory); set [herdr] socket in the config")]
+    /// The backend's socket could not be located.
+    #[error(
+        "cannot locate herdr's or herdr-core's socket (no home directory); set [herdr] socket or \
+         [herdr_core] socket in the config"
+    )]
     NoHerdrSocket,
     /// Another bridge already serves the socket.
     #[error("another kelpie-bridge is already listening on {0}")]
@@ -72,23 +76,20 @@ pub enum ServeError {
 impl BridgeOptions {
     /// Options from a configuration loaded from `config_path` (push state is kept next to it).
     pub fn from_config(config: &Config, config_path: &Path) -> Result<Self, ServeError> {
-        let lookup = SocketLookup {
-            path: config.herdr.socket.as_deref(),
-            session: config.herdr.session.as_deref(),
-        };
+        let backend = BackendTarget::from_config(config).ok_or(ServeError::NoHerdrSocket)?;
         Ok(Self {
             host_id: config.host_id.clone(),
             host_label: config.host_label.clone(),
-            herdr_socket: kelpie_herdr::socket::resolve(&lookup)
-                .ok_or(ServeError::NoHerdrSocket)?,
             api_socket: config.socket_path()?,
             event_buffer: config.api.event_buffer,
-            sessions: SessionPolicy::from_config(&config.sessions),
+            sessions: SessionPolicy::from_config(&config.sessions)
+                .with_shells_file(Config::shells_path(config_path)),
             uploads: UploadPolicy::from_config(&config.uploads),
             transcripts: TranscriptPolicy::from_config(&config.transcripts),
             push: PushPolicy::from_config(&config.push, Config::push_state_path(config_path)),
-            terminal: TerminalPolicy::from_config(&config.terminal, &config.herdr),
+            terminal: TerminalPolicy::from_config(config, &backend),
             revoked_file: Some(Config::revoked_path(config_path)),
+            backend,
         })
     }
 }
@@ -96,10 +97,24 @@ impl BridgeOptions {
 /// Runs until `shutdown` is cancelled, then removes the socket.
 pub async fn run(options: BridgeOptions, shutdown: CancellationToken) -> Result<(), ServeError> {
     let listener = bind(&options.api_socket)?;
-    tracing::info!(socket = %options.api_socket.display(), herdr = %options.herdr_socket.display(), "kelpie-bridge listening");
+    tracing::info!(
+        socket = %options.api_socket.display(),
+        backend = options.backend.name(),
+        backend_socket = %options.backend.socket().display(),
+        "kelpie-bridge listening"
+    );
 
     let store = Arc::new(Store::new(options.event_buffer, system_clock()));
-    let herdr = Client::new(&options.herdr_socket);
+    if let Some(file) = options.sessions.shells_file() {
+        store.keep_shells_in(file.to_owned());
+    }
+    store.set_herdr(HerdrStatus {
+        connected: false,
+        version: None,
+        error: Some("connecting".into()),
+        server: Some(options.backend.name().into()),
+    });
+    let herdr = Backend::new(&options.backend);
     let sync = tokio::spawn(sync::run(herdr.clone(), store.clone(), shutdown.clone()));
     // Push trouble (a corrupt state file, no TLS) leaves the rest of the bridge working.
     let push = match Push::open(options.push, &options.host_id, &options.host_label) {

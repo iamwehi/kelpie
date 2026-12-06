@@ -60,7 +60,16 @@ pub struct HerdrStatus {
     /// Why the bridge is not connected, if it is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Which program the bridge gets agents from: [`SERVER_HERDR`] or [`SERVER_HERDR_CORE`].
+    /// Absent from bridges before 0.2, which only know herdr.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
+
+/// [`HerdrStatus::server`]: herdr, the terminal multiplexer.
+pub const SERVER_HERDR: &str = "herdr";
+/// [`HerdrStatus::server`]: herdr-core (`hc`), behind the Herdr desktop app.
+pub const SERVER_HERDR_CORE: &str = "herdr-core";
 
 /// Agent status as Kelpie presents it.
 ///
@@ -231,7 +240,8 @@ pub struct PaneInput {
 /// `GET /v1/sessions/options`: what the app can offer when starting a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionOptions {
-    /// Agent kinds this bridge may start, in herdr's names (`claude`, `codex`, ...).
+    /// Agent kinds this bridge may start, in herdr's names (`claude`, `codex`, ...), that are
+    /// installed on the host; and [`SHELL`] when it may start a plain shell.
     pub agents: Vec<String>,
     /// Suggested working directories (absolute), most relevant first.
     pub directories: Vec<String>,
@@ -247,10 +257,14 @@ pub struct WorkspaceRef {
     pub label: String,
 }
 
+/// The session kind of a plain shell: a terminal with no agent in it. It takes no first prompt,
+/// and shows in the agent list (with this kind) until it ends.
+pub const SHELL: &str = "shell";
+
 /// Body of `POST /v1/sessions`: start `agent` in `cwd`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewSession {
-    /// Agent kind, one of [`SessionOptions::agents`].
+    /// Agent kind, one of [`SessionOptions::agents`] ([`SHELL`] for a plain shell).
     pub agent: String,
     /// Working directory: absolute, or starting with `~`.
     pub cwd: String,
@@ -375,7 +389,10 @@ pub enum TranscriptItem {
         name: String,
         /// One line saying what the call does (a command, a file path); may be empty.
         summary: String,
-        /// The whole input as pretty-printed JSON, cut at [`MAX_TRANSCRIPT_TOOL_TEXT`].
+        /// The whole input as pretty-printed JSON, cut at [`MAX_TRANSCRIPT_TOOL_TEXT`]. Questions
+        /// an agent asks (Claude Code's `AskUserQuestion`) are cut at
+        /// [`MAX_TRANSCRIPT_QUESTION_TEXT`] instead, with long option previews shortened, so that
+        /// the app can show them as a form.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input: Option<String>,
     },
@@ -396,6 +413,8 @@ pub enum TranscriptItem {
 pub const MAX_TRANSCRIPT_ITEMS: usize = 300;
 /// Largest tool input or result text in a [`TranscriptItem`], in bytes.
 pub const MAX_TRANSCRIPT_TOOL_TEXT: usize = 4 * 1024;
+/// Largest input of a question tool call (see [`TranscriptItem::ToolCall`]), in bytes.
+pub const MAX_TRANSCRIPT_QUESTION_TEXT: usize = 16 * 1024;
 /// Largest user or assistant text in a [`TranscriptItem`], in bytes.
 pub const MAX_TRANSCRIPT_TEXT: usize = 64 * 1024;
 
@@ -507,6 +526,7 @@ mod tests {
                 connected: false,
                 version: None,
                 error: Some("down".into()),
+                server: None,
             }),
             Event::Resync,
         ] {
@@ -631,6 +651,7 @@ mod tests {
                 connected: true,
                 version: None,
                 error: None,
+                server: None,
             })
             .unwrap(),
             serde_json::json!({"connected": true})

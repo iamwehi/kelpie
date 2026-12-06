@@ -4,13 +4,16 @@
 //! time, so agents flickering between states do not buzz the phone. When a notified agent moves
 //! on (answered, looked at, closed), a `clear` notice with the same Web Push topic follows: it
 //! dismisses the notification, or replaces it at the push service if it was not delivered yet.
+//!
+//! Agents the bridge finds when it (re)connects to herdr are not news: whatever state they are
+//! in was reached before, and was notified then, if at all. Only what changes afterwards is.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
-use kelpie_herdr::Client;
+use crate::backend::Backend;
 use kelpie_proto::{Agent, AgentStatus, Event, PushNotice};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
@@ -33,7 +36,7 @@ fn seen(agent: &Agent) -> Seen {
 /// Watches the bridge's agents until `shutdown`.
 pub(crate) async fn run(
     store: Arc<Store>,
-    herdr: Client,
+    herdr: Backend,
     push: Arc<Push>,
     shutdown: CancellationToken,
 ) {
@@ -43,22 +46,26 @@ pub(crate) async fn run(
         push,
         notified: Arc::default(),
         scheduled: HashMap::new(),
+        known: HashSet::new(),
     };
     loop {
         let mut events = store.subscribe(None);
-        // Catch up after a resync (and pick up whatever is there at start).
+        // Catch up after a resync (and pick up whatever is there at start): agents not seen
+        // before are taken as they are.
         for agent in store.agents().agents {
-            watcher.on_agent(agent);
+            watcher.on_agent(agent, true);
         }
+        // Until herdr's snapshot is in, new agents are what was there already.
+        let mut connected = store.herdr().connected;
         loop {
             let item = tokio::select! {
                 () = shutdown.cancelled() => return,
                 item = events.next() => item,
             };
             match item.map(|i| i.event) {
-                Some(Event::Agent(agent)) => watcher.on_agent(agent),
+                Some(Event::Agent(agent)) => watcher.on_agent(agent, !connected),
                 Some(Event::AgentRemoved(removed)) => watcher.on_removed(&removed.pane_id),
-                Some(Event::Herdr(_)) => {}
+                Some(Event::Herdr(status)) => connected = status.connected,
                 Some(Event::Resync) | None => break,
             }
         }
@@ -67,17 +74,25 @@ pub(crate) async fn run(
 
 struct Watcher {
     store: Arc<Store>,
-    herdr: Client,
+    herdr: Backend,
     push: Arc<Push>,
     /// What each pane's last notification was about.
     notified: Arc<Mutex<HashMap<String, Seen>>>,
-    /// The last state a notification was scheduled for, per pane.
+    /// The last state a notification was scheduled for (or that was found as it is), per pane.
     scheduled: HashMap<String, Seen>,
+    /// Panes seen since the bridge started.
+    known: HashSet<String>,
 }
 
 impl Watcher {
-    fn on_agent(&mut self, agent: Agent) {
+    /// `found`: the agent is part of what herdr had when the bridge (re)connected, so a pane
+    /// not seen before is taken as it is instead of notified.
+    fn on_agent(&mut self, agent: Agent, found: bool) {
         let now = seen(&agent);
+        if self.known.insert(agent.pane_id.clone()) && found {
+            self.scheduled.insert(agent.pane_id, now);
+            return;
+        }
         if self.scheduled.get(&agent.pane_id) == Some(&now) {
             return;
         }
@@ -108,6 +123,7 @@ impl Watcher {
     }
 
     fn on_removed(&mut self, pane_id: &str) {
+        self.known.remove(pane_id);
         self.scheduled.remove(pane_id);
         if self
             .notified
@@ -135,7 +151,7 @@ impl Watcher {
 /// it changed meanwhile.
 async fn notify_later(
     store: Arc<Store>,
-    herdr: Client,
+    herdr: Backend,
     push: Arc<Push>,
     notified: Arc<Mutex<HashMap<String, Seen>>>,
     pane_id: String,
@@ -146,7 +162,7 @@ async fn notify_later(
         return;
     }
     let excerpt = if expected.0 == AgentStatus::Blocked && push.policy().excerpt {
-        match herdr.pane_read(&pane_id, None).await {
+        match herdr.read(&pane_id, None).await {
             Ok(read) => excerpt(&read.text),
             Err(error) => {
                 tracing::debug!(pane = %pane_id, %error, "no screen excerpt for the notification");

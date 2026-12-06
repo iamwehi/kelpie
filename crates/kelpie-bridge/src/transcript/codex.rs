@@ -15,18 +15,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kelpie_herdr::generated::success_response::PaneInfo;
 use kelpie_proto::{MAX_TRANSCRIPT_TEXT, MAX_TRANSCRIPT_TOOL_TEXT, TranscriptItem};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Located, Page, TranscriptError, clip, content_text, file_inside, reported_id, reported_path,
-    tail_file, tool_call,
+    AgentPane, Located, Page, TranscriptError, clip, content_text, file_inside, first_line,
+    modified, newest_written, process::Process, reported_id, reported_path, tail_file, tool_call,
 };
 
 /// Length of the time in a rollout's name (`2026-12-05T10-00-00`).
 const NAME_TIME: usize = 19;
+/// Day directories looked at for a session found by its directory: one running for longer is
+/// found by the file it holds open.
+const RECENT_DAYS: usize = 31;
 /// Codex puts the user's words after this when it adds context of its own before them.
 const REQUEST_MARKER: &str = "## My request for Codex:";
 
@@ -39,24 +41,63 @@ pub(super) fn default_dir() -> Option<PathBuf> {
 }
 
 /// Finds the rollout of the Codex in `pane`: by the path herdr's Codex integration reports, or
-/// by the thread id, which ends the file's name.
-pub(super) fn locate(dir: &Path, pane: &PaneInfo) -> Result<Located, TranscriptError> {
+/// by the thread id, which ends the file's name. Without either, by its `process`: the rollout
+/// it holds open, else the newest one of its directory written since it started.
+pub(super) fn locate(
+    dir: &Path,
+    pane: &AgentPane,
+    process: &Process,
+) -> Result<Located, TranscriptError> {
     let sessions = dir.join("sessions");
     if let Some(path) = reported_path(pane) {
         return file_inside(&sessions, path).ok_or(TranscriptError::NotFound);
     }
-    let id = reported_id(pane).ok_or(TranscriptError::NotFound)?;
-    // Year, month and day directories, newest first: a running session is a recent one.
-    let mut level = vec![sessions.clone()];
+    let found = match reported_id(pane) {
+        Some(id) => days(&sessions)
+            .iter()
+            .flat_map(|day| entries(day))
+            .find(|file| is_rollout_of(file, id)),
+        None => by_process(&sessions, pane, process),
+    };
+    found
+        .and_then(|file| file_inside(&sessions, &file))
+        .ok_or(TranscriptError::NotFound)
+}
+
+/// Year, month and day directories, newest first: a running session is a recent one.
+fn days(sessions: &Path) -> Vec<PathBuf> {
+    let mut level = vec![sessions.to_owned()];
     for _ in 0..3 {
         level = level.iter().flat_map(|dir| entries(dir)).collect();
     }
     level
-        .iter()
-        .flat_map(|day| entries(day))
-        .find(|file| is_rollout_of(file, id))
-        .and_then(|file| file_inside(&sessions, &file))
-        .ok_or(TranscriptError::NotFound)
+}
+
+fn by_process(sessions: &Path, pane: &AgentPane, process: &Process) -> Option<PathBuf> {
+    let root = fs::canonicalize(sessions).ok()?;
+    if let Some(open) = process.open_inside(&root).find(|file| is_rollout(file)) {
+        return Some(open.to_owned());
+    }
+    let directories: Vec<&str> = pane.directories().collect();
+    let written = days(sessions)
+        .into_iter()
+        .take(RECENT_DAYS)
+        .flat_map(|day| entries(&day))
+        .filter(|file| is_rollout(file))
+        // Before opening any: only the few written since the agent started.
+        .filter(|file| modified(file).is_some_and(|time| process.since(time)))
+        .filter(|file| {
+            first_line(file)
+                .and_then(|meta| meta["payload"]["cwd"].as_str().map(str::to_owned))
+                .is_some_and(|cwd| directories.contains(&cwd.as_str()))
+        });
+    newest_written(written, process)
+}
+
+fn is_rollout(file: &Path) -> bool {
+    file.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
 }
 
 /// What is in `dir`, last name first.
@@ -252,6 +293,12 @@ fn output_text(output: Option<&Value>) -> (String, bool) {
 mod tests {
     use super::*;
 
+    /// As herdr reports sessions: no process to look at.
+    fn locate(dir: &Path, pane: &AgentPane) -> Result<Located, TranscriptError> {
+        super::locate(dir, pane, &Process::default())
+    }
+    use kelpie_herdr::generated::success_response::PaneInfo;
+
     fn parse(payloads: &[Value]) -> Vec<TranscriptItem> {
         let mut out = Vec::new();
         for (n, payload) in payloads.iter().enumerate() {
@@ -400,13 +447,13 @@ mod tests {
         for file in [&old, &new, &other] {
             fs::write(file, "").unwrap();
         }
-        let pane = |kind: &str, value: &str| -> PaneInfo {
-            serde_json::from_value(json!({
+        let pane = |kind: &str, value: &str| -> AgentPane {
+            AgentPane::herdr(serde_json::from_value::<PaneInfo>(json!({
                 "pane_id": "w1:p1", "terminal_id": "t", "workspace_id": "w1", "tab_id": "w1:t1",
                 "focused": false, "agent_status": "idle", "revision": 0, "agent": "codex",
                 "agent_session": {"source": "hook", "agent": "codex", "kind": kind, "value": value},
             }))
-            .unwrap()
+            .unwrap())
         };
         let found = locate(home.path(), &pane("id", id)).unwrap();
         assert_eq!(found.path, fs::canonicalize(&new).unwrap());
@@ -424,5 +471,51 @@ mod tests {
         let outside = home.path().join("rollout-x.jsonl");
         fs::write(&outside, "").unwrap();
         assert!(locate(home.path(), &pane("path", outside.to_str().unwrap())).is_err());
+    }
+
+    #[test]
+    fn without_a_reported_session_the_process_finds_the_rollout() {
+        use std::time::{Duration, SystemTime};
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/12/05");
+        fs::create_dir_all(&day).unwrap();
+        let started = SystemTime::now() - Duration::from_secs(600);
+        let rollout = |name: &str, cwd: &str, age: u64| {
+            let path = day.join(format!("rollout-2026-12-05T10-00-00-{name}.jsonl"));
+            let meta = json!({"type": "session_meta", "payload": {"id": name, "cwd": cwd}});
+            fs::write(&path, format!("{meta}\n")).unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(age))
+                .unwrap();
+            path
+        };
+        rollout("aaaa", "/work/api", 3_600);
+        let mine = rollout("bbbb", "/work/api", 60);
+        let newer_elsewhere = rollout("cccc", "/work/web", 5);
+        let pane = AgentPane {
+            pane_id: "t1".into(),
+            agent: Some("codex".into()),
+            foreground_cwd: Some("/work/api".into()),
+            ..AgentPane::default()
+        };
+        let found = |process: &Process| super::locate(home.path(), &pane, process).map(|l| l.path);
+        let canonical = |p: &Path| fs::canonicalize(p).unwrap();
+        let process = Process {
+            started: Some(started),
+            open: vec![],
+        };
+        assert_eq!(found(&process).unwrap(), canonical(&mine));
+        // The rollout it holds open wins, wherever it is.
+        let holding = Process {
+            started: Some(started),
+            open: vec![canonical(&newer_elsewhere)],
+        };
+        assert_eq!(found(&holding).unwrap(), canonical(&newer_elsewhere));
+        // Just started: the old rollouts of its directory are not its own.
+        let fresh = Process {
+            started: Some(SystemTime::now()),
+            open: vec![],
+        };
+        assert!(found(&fresh).is_err());
     }
 }

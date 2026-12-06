@@ -50,7 +50,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
@@ -73,6 +72,7 @@ import io.github.iamwehi.kelpie.ui.theme.MetaStyle
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import org.unifiedpush.android.connector.FailedReason
+import io.github.iamwehi.kelpie.ui.theme.Mono
 
 private const val SOURCE_URL = "https://github.com/iamwehi/kelpie"
 private const val NTFY_URL = "https://f-droid.org/packages/io.heckel.ntfy/"
@@ -194,7 +194,7 @@ private fun FontSizeSetting(saved: Float, onSave: (Float) -> Unit) {
     ) {
         Text(
             stringResource(R.string.settings_text_size_sample),
-            fontFamily = FontFamily.Monospace,
+            fontFamily = Mono,
             fontSize = shown.sp,
             lineHeight = (shown * 1.3f).sp,
             maxLines = 2,
@@ -380,6 +380,7 @@ private fun AboutGroup() {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(stringResource(R.string.settings_version, version), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(R.string.settings_license), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(R.string.settings_fonts), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         OutlinedButton(onClick = { uri.openUri(SOURCE_URL) }) { Text(stringResource(R.string.settings_source)) }
     }

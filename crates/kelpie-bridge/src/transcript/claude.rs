@@ -11,17 +11,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kelpie_herdr::{
-    Client,
-    generated::success_response::{AgentSessionRefKind, PaneInfo},
-};
 use kelpie_proto::{MAX_TRANSCRIPT_TEXT, MAX_TRANSCRIPT_TOOL_TEXT, TranscriptItem};
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Located, Page, TranscriptError, clip, content_text, file_inside, is_session_id, tail_file,
-    tool_call,
+    AgentPane, Located, Page, SessionRef, TranscriptError, clip, content_text, file_inside,
+    is_session_id, tail_file, tool_call,
 };
 
 /// User entries starting like this were written by Claude Code, not by the user.
@@ -45,45 +41,26 @@ pub(super) fn default_dir() -> Option<PathBuf> {
 ///
 /// herdr knows the session when its Claude integration is installed (`agent_session`: an id or
 /// the transcript's path). Otherwise Claude Code's own `sessions/<pid>.json` names the session of
-/// each running process, and herdr knows the pane's processes.
-pub(super) async fn locate(
-    herdr: &Client,
-    dir: &Path,
-    pane: &PaneInfo,
-) -> Result<Located, TranscriptError> {
-    let mut pids = Vec::new();
-    if pane.agent_session.is_none() {
-        let info = herdr.pane_process_info(&pane.pane_id).await?;
-        pids = info.foreground_processes.iter().map(|p| p.pid).collect();
-    }
-    let dir = dir.to_owned();
-    let session = pane.agent_session.clone();
-    let directories: Vec<String> = [&pane.foreground_cwd, &pane.cwd]
-        .into_iter()
-        .flatten()
-        .cloned()
-        .collect();
-    tokio::task::spawn_blocking(move || {
-        if let Some(session) = session {
-            return match session.kind {
-                AgentSessionRefKind::Path => {
-                    file_inside(&dir.join("projects"), Path::new(&session.value))
-                }
-                AgentSessionRefKind::Id => by_id(&dir, &session.value, &directories),
-            }
-            .ok_or(TranscriptError::NotFound);
+/// each running process, and the backend knows the pane's processes.
+pub(super) fn locate(dir: &Path, pane: &AgentPane) -> Result<Located, TranscriptError> {
+    let directories: Vec<String> = pane.directories().map(str::to_owned).collect();
+    if let Some(session) = &pane.session {
+        return match session {
+            SessionRef::Path(path) => file_inside(&dir.join("projects"), Path::new(path)),
+            SessionRef::Id(id) => by_id(dir, id, &directories),
         }
-        pids.iter()
-            .filter_map(|pid| session_of_process(&dir, *pid))
-            .find_map(|(id, cwd)| {
-                let mut hints = vec![cwd];
-                hints.extend(directories.iter().cloned());
-                by_id(&dir, &id, &hints)
-            })
-            .ok_or(TranscriptError::NotFound)
-    })
-    .await
-    .map_err(std::io::Error::other)?
+        .ok_or(TranscriptError::NotFound);
+    }
+    pane.pids
+        .iter()
+        .flatten()
+        .filter_map(|pid| session_of_process(dir, *pid))
+        .find_map(|(id, cwd)| {
+            let mut hints = vec![cwd];
+            hints.extend(directories.iter().cloned());
+            by_id(dir, &id, &hints)
+        })
+        .ok_or(TranscriptError::NotFound)
 }
 
 /// A transcript named by its session id: in the project directory of one of `directories` (the

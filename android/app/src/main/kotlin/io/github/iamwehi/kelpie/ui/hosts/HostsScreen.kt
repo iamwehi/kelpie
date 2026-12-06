@@ -60,7 +60,7 @@ fun connectionText(state: HostStateRecord?): String = when (val status = state?.
     null, ConnectionStatus.Disconnected -> stringResource(R.string.host_disconnected)
     ConnectionStatus.Connecting -> stringResource(R.string.host_connecting)
     ConnectionStatus.Connected -> when {
-        !state.herdrConnected -> stringResource(R.string.host_connected_no_herdr)
+        !state.herdrConnected -> stringResource(R.string.host_connected_no_server, state.herdrServer ?: "herdr")
         state.postQuantum == true -> stringResource(R.string.host_connected_pq)
         else -> stringResource(R.string.host_connected_classic)
     }

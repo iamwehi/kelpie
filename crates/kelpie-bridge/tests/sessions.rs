@@ -44,10 +44,13 @@ async fn start(policy: SessionPolicy) -> Env {
         BridgeOptions {
             host_id: "host-1".into(),
             host_label: "testbox".into(),
-            herdr_socket: herdr.path().to_owned(),
+            backend: kelpie_bridge::backend::BackendTarget::Herdr(herdr.path().to_owned()),
             api_socket: socket.clone(),
             event_buffer: 64,
-            sessions: policy.with_timing(timing),
+            // What is installed where the tests run does not matter.
+            sessions: policy
+                .with_timing(timing)
+                .with_installed(["claude", "codex"]),
             uploads: Default::default(),
             transcripts: Default::default(),
             terminal: Default::default(),
@@ -102,7 +105,8 @@ async fn options_list_agents_directories_and_workspaces() {
             .contains(&"sessions".to_owned())
     );
     let options = env.client.session_options().await.unwrap();
-    assert!(options.agents.iter().any(|a| a == "claude"));
+    // The installed agents, and a plain shell.
+    assert_eq!(options.agents, ["claude", "codex", "shell"]);
     assert!(options.directories.contains(&options.home));
     assert_eq!(options.workspaces[0].workspace_id, "w1");
     assert_eq!(options.workspaces[0].label, "api");
@@ -299,4 +303,128 @@ async fn only_agents_can_be_closed() {
     for method in ["pane.close", "tab.close", "workspace.close"] {
         assert!(env.herdr.requests(method).is_empty(), "{method}");
     }
+}
+
+#[tokio::test]
+async fn a_plain_shell_lists_until_it_is_closed() {
+    let env = start(SessionPolicy::default()).await;
+    let mut request = session(&env, "shell");
+    // A shell takes no first prompt.
+    request.prompt = Some("ls".into());
+    let started = env.client.start_session(&request).await.unwrap();
+    assert!(started.ready && !started.prompted, "{started:?}");
+    assert_eq!(env.herdr.requests("workspace.create").len(), 1);
+    for method in ["agent.start", "agent.prompt", "pane.send_input"] {
+        assert!(env.herdr.requests(method).is_empty(), "{method}");
+    }
+
+    let mut listed = None;
+    for _ in 0..200 {
+        let agents = env.client.agents().await.unwrap().agents;
+        listed = agents.into_iter().find(|a| a.pane_id == started.pane_id);
+        if listed.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(listed.expect("listed").agent.as_deref(), Some("shell"));
+
+    // Closed like an agent, while the user's own shells stay refused.
+    env.herdr.add_pane("w1:p2", "w1", None, "unknown");
+    assert_eq!(problem(env.client.close("w1:p2").await.unwrap_err()).0, 403);
+    env.client.close(&started.pane_id).await.unwrap();
+    assert_eq!(
+        env.herdr.requests("workspace.close")[0]["workspace_id"],
+        started.workspace_id
+    );
+    wait_until_gone(&env, &started.pane_id).await;
+}
+
+#[tokio::test]
+async fn a_shell_only_when_the_config_lists_it() {
+    let config = kelpie_bridge::config::SessionsConfig {
+        enabled: true,
+        agents: Some(vec!["claude".into()]),
+    };
+    let env = start(SessionPolicy::from_config(&config)).await;
+    assert_eq!(
+        env.client.session_options().await.unwrap().agents,
+        ["claude"]
+    );
+    assert_eq!(
+        problem(
+            env.client
+                .start_session(&session(&env, "shell"))
+                .await
+                .unwrap_err()
+        ),
+        (
+            422,
+            "this host does not allow starting \"shell\"".to_owned()
+        )
+    );
+}
+
+#[tokio::test]
+async fn shells_are_still_listed_after_a_restart() {
+    let state = tempfile::tempdir().unwrap();
+    let file = state.path().join("shells.json");
+    let env = start(SessionPolicy::default().with_shells_file(file.clone())).await;
+    let started = env
+        .client
+        .start_session(&session(&env, "shell"))
+        .await
+        .unwrap();
+    let listed = |client: BridgeClient, pane: String| async move {
+        for _ in 0..200 {
+            let agents = client.agents().await.unwrap().agents;
+            if let Some(agent) = agents.into_iter().find(|a| a.pane_id == pane) {
+                return agent.agent;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        None
+    };
+    assert_eq!(
+        listed(env.client.clone(), started.pane_id.clone())
+            .await
+            .as_deref(),
+        Some("shell")
+    );
+
+    // Another bridge on the same herdr and file: the shell is still one, and still closes.
+    env.shutdown.cancel();
+    let socket = env._dir.path().join("bridge-2.sock");
+    let shutdown = CancellationToken::new();
+    tokio::spawn(kelpie_bridge::run(
+        BridgeOptions {
+            host_id: "host-1".into(),
+            host_label: "testbox".into(),
+            backend: kelpie_bridge::backend::BackendTarget::Herdr(env.herdr.path().to_owned()),
+            api_socket: socket.clone(),
+            event_buffer: 64,
+            sessions: SessionPolicy::default().with_shells_file(file),
+            uploads: Default::default(),
+            transcripts: Default::default(),
+            terminal: Default::default(),
+            revoked_file: None,
+            push: Default::default(),
+        },
+        shutdown.clone(),
+    ));
+    let client = BridgeClient::new(Arc::new(UnixConnector::new(socket)), "test-device");
+    for _ in 0..200 {
+        if client.info().await.is_ok_and(|i| i.herdr.connected) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        listed(client.clone(), started.pane_id.clone())
+            .await
+            .as_deref(),
+        Some("shell")
+    );
+    client.close(&started.pane_id).await.unwrap();
+    shutdown.cancel();
 }

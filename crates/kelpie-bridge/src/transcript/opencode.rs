@@ -11,13 +11,13 @@
 
 use std::path::{Path, PathBuf};
 
-use kelpie_herdr::generated::success_response::PaneInfo;
 use kelpie_proto::{MAX_TRANSCRIPT_TEXT, MAX_TRANSCRIPT_TOOL_TEXT, TranscriptItem};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 
 use super::{
-    Located, Page, TranscriptError, clip, content_text, open_database, reported_id, tool_call,
+    AgentPane, Located, Page, TranscriptError, clip, content_text, open_database, process::Process,
+    reported_id, tool_call,
 };
 
 /// Messages of a first read; each has several parts.
@@ -33,15 +33,48 @@ pub(super) fn default_db() -> Option<PathBuf> {
         .map(|data| data.join("opencode").join("opencode.db"))
 }
 
-/// The session herdr's opencode integration reports for `pane`, if the database has it.
-pub(super) fn locate(db: &Path, pane: &PaneInfo) -> Result<Located, TranscriptError> {
-    let id = reported_id(pane).ok_or(TranscriptError::NotFound)?;
-    open_database(db)?
-        .query_row("SELECT 1 FROM session_v2 WHERE id = ?1", [id], |_| Ok(()))
-        .optional()?
-        .ok_or(TranscriptError::NotFound)?;
+/// opencode puts this before the session's title in the terminal's.
+const TITLE_PREFIX: &str = "OC | ";
+
+/// The session herdr's opencode integration reports for `pane`, if the database has it. Without
+/// one: the session of the agent's directory whose title opencode put in the terminal's title,
+/// else the one of that directory updated last since the agent started. Sub-agents' sessions
+/// (with a parent) are never the pane's.
+pub(super) fn locate(
+    db: &Path,
+    pane: &AgentPane,
+    process: &Process,
+) -> Result<Located, TranscriptError> {
+    let connection = open_database(db)?;
+    let id = match reported_id(pane) {
+        Some(id) => connection
+            .query_row("SELECT id FROM session_v2 WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?,
+        None => {
+            let title = pane
+                .title
+                .as_deref()
+                .map(|t| t.strip_prefix(TITLE_PREFIX).unwrap_or(t));
+            let mut directories = pane.directories();
+            let (Some(first), second) = (directories.next(), directories.next()) else {
+                return Err(TranscriptError::NotFound);
+            };
+            connection
+                .query_row(
+                    "SELECT id FROM session_v2
+                     WHERE directory IN (?1, ?2) AND parent_id IS NULL
+                       AND (title = ?3 OR time_updated >= ?4)
+                     ORDER BY coalesce(title = ?3, 0) DESC, time_updated DESC LIMIT 1",
+                    rusqlite::params![first, second.unwrap_or(first), title, process.started_ms()],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+        }
+    };
     Ok(Located {
-        session: id.to_owned(),
+        session: id.ok_or(TranscriptError::NotFound)?,
         path: db.to_owned(),
     })
 }
@@ -192,17 +225,25 @@ fn part_items(
 
 #[cfg(test)]
 mod tests {
+    use kelpie_herdr::generated::success_response::PaneInfo;
     use rusqlite::{Connection, params};
     use serde_json::json;
 
     use super::*;
+
+    /// As herdr reports sessions: no process to look at.
+    fn locate(db: &Path, pane: &AgentPane) -> Result<Located, TranscriptError> {
+        super::locate(db, pane, &Process::default())
+    }
 
     /// The tables of opencode 2.4 this adapter reads, with the columns it uses.
     fn database(dir: &Path) -> (Connection, Located) {
         let path = dir.join("opencode.db");
         let db = Connection::open(&path).unwrap();
         db.execute_batch(
-            "CREATE TABLE session_v2 (id text PRIMARY KEY);
+            "CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text,
+                 directory text NOT NULL DEFAULT '', title text,
+                 time_updated integer NOT NULL DEFAULT 0);
              CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL,
                  type text NOT NULL, seq integer NOT NULL, time_created integer NOT NULL,
                  time_updated integer NOT NULL, data text NOT NULL);
@@ -210,7 +251,7 @@ mod tests {
                  ordinal integer NOT NULL, type text NOT NULL, call_id text,
                  time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL,
                  PRIMARY KEY (message_id, ordinal));
-             INSERT INTO session_v2 VALUES ('ses_1'), ('ses_2');",
+             INSERT INTO session_v2 (id) VALUES ('ses_1'), ('ses_2');",
         )
         .unwrap();
         let located = Located {
@@ -380,13 +421,13 @@ mod tests {
     fn sessions_are_located_by_the_reported_id() {
         let dir = tempfile::tempdir().unwrap();
         let (_db, located) = database(dir.path());
-        let pane = |id: &str| -> PaneInfo {
-            serde_json::from_value(json!({
+        let pane = |id: &str| -> AgentPane {
+            AgentPane::herdr(serde_json::from_value::<PaneInfo>(json!({
                 "pane_id": "w1:p1", "terminal_id": "t", "workspace_id": "w1", "tab_id": "w1:t1",
                 "focused": false, "agent_status": "idle", "revision": 0, "agent": "opencode",
                 "agent_session": {"source": "plugin", "agent": "opencode", "kind": "id", "value": id},
             }))
-            .unwrap()
+            .unwrap())
         };
         assert_eq!(locate(&located.path, &pane("ses_1")).unwrap(), located);
         assert!(matches!(
@@ -397,5 +438,65 @@ mod tests {
             locate(&dir.path().join("missing.db"), &pane("ses_1")),
             Err(TranscriptError::NotFound)
         ));
+    }
+
+    #[test]
+    fn without_a_reported_id_the_terminal_title_then_the_time_finds_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, located) = database(dir.path());
+        let started = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        let ms = 1_000_000;
+        for (id, parent, directory, title, updated) in [
+            ("ses_old", None, "/work/api", "Fix the login", ms - 60_000),
+            ("ses_new", None, "/work/api", "Something else", ms + 5_000),
+            (
+                "ses_sub",
+                Some("ses_new"),
+                "/work/api",
+                "Sub-agent",
+                ms + 9_000,
+            ),
+            (
+                "ses_elsewhere",
+                None,
+                "/work/web",
+                "Fix the login",
+                ms + 9_000,
+            ),
+        ] {
+            db.execute(
+                "INSERT INTO session_v2 (id, parent_id, directory, title, time_updated)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, parent, directory, title, updated],
+            )
+            .unwrap();
+        }
+        let pane = |title: Option<&str>| AgentPane {
+            pane_id: "t1".into(),
+            agent: Some("opencode".into()),
+            foreground_cwd: Some("/work/api".into()),
+            title: title.map(str::to_owned),
+            ..AgentPane::default()
+        };
+        let process = Process {
+            started: Some(started),
+            open: vec![],
+        };
+        let found = |title| {
+            super::locate(&located.path, &pane(title), &process)
+                .unwrap()
+                .session
+        };
+        // An old session opened again: its title is on screen.
+        assert_eq!(found(Some("OC | Fix the login")), "ses_old");
+        // No title (or a stale one): the session of this directory written since the start.
+        assert_eq!(found(None), "ses_new");
+        assert_eq!(found(Some("OC | Renamed")), "ses_new");
+        // Started after every session of the directory: none is its own yet.
+        let later = Process {
+            started: Some(started + std::time::Duration::from_secs(60)),
+            open: vec![],
+        };
+        assert!(super::locate(&located.path, &pane(None), &later).is_err());
     }
 }

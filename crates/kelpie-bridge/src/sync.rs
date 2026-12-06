@@ -13,12 +13,12 @@ use kelpie_herdr::{
     version::{self, Compatibility},
     wire::Event,
 };
-use kelpie_proto::HerdrStatus;
+use kelpie_proto::{HerdrStatus, SERVER_HERDR};
 use rand::RngExt;
 use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use crate::state::Store;
+use crate::{backend::Backend, state::Store};
 
 fn lifecycle_subscriptions() -> Vec<Subscription> {
     use Subscription as S;
@@ -115,8 +115,16 @@ impl Backoff {
     }
 }
 
+/// Keeps `store` in step with the backend until `shutdown` is cancelled.
+pub(crate) async fn run(backend: Backend, store: Arc<Store>, shutdown: CancellationToken) {
+    match backend {
+        Backend::Herdr(client) => run_herdr(client, store, shutdown).await,
+        Backend::Core(client) => crate::sync_core::run(client, store, shutdown).await,
+    }
+}
+
 /// Runs until `shutdown` is cancelled.
-pub(crate) async fn run(client: Client, store: Arc<Store>, shutdown: CancellationToken) {
+async fn run_herdr(client: Client, store: Arc<Store>, shutdown: CancellationToken) {
     let mut backoff = Backoff::new(Duration::from_millis(250), Duration::from_secs(30));
     loop {
         let outcome = tokio::select! {
@@ -134,6 +142,7 @@ pub(crate) async fn run(client: Client, store: Arc<Store>, shutdown: Cancellatio
             connected: false,
             version: None,
             error: Some(error.to_string()),
+            server: Some(SERVER_HERDR.into()),
         });
         let delay = backoff.next_delay();
         tokio::select! {
@@ -164,6 +173,7 @@ async fn session(
         connected: true,
         version: Some(pong.version),
         error: None,
+        server: Some(SERVER_HERDR.into()),
     });
 
     let (tx, mut rx) = mpsc::channel(256);

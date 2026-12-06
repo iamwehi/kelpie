@@ -1,6 +1,7 @@
 package io.github.iamwehi.kelpie.ui.agent
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -42,8 +44,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,11 +51,14 @@ import io.github.iamwehi.kelpie.R
 import io.github.iamwehi.kelpie.core.AgentState
 import io.github.iamwehi.kelpie.ui.theme.LocalKelpieColors
 import io.github.iamwehi.kelpie.ui.theme.MetaStyle
+import io.github.iamwehi.kelpie.ui.theme.Mono
 
 /**
  * The conversation as messages: the user's in bubbles, the agent's as Markdown, tool calls as
- * rows that open to show input and result. While the agent is blocked, its question (read from
- * the terminal [screen]) ends the list with a button per choice; [onKey] sends the choice's key.
+ * rows that open to show input and result. Questions the agent asks with a tool ([QUESTION_TOOL])
+ * end the list as a form, which [onAnswer] answers. Otherwise, while the agent is blocked, its
+ * question (read from the terminal [screen]) ends the list with a button per choice; [onKey]
+ * sends the choice's key.
  * Where the conversation forks, a switcher above the next message picks the branch to read
  * ([onBranch]; null returns to the one the agent is on).
  */
@@ -65,6 +68,8 @@ fun ChatView(
     status: AgentState?,
     screen: String?,
     onKey: (String) -> Unit,
+    answering: Boolean,
+    onAnswer: (List<InputStep>) -> Unit,
     onBranch: (String?) -> Unit,
     onShowTerminal: () -> Unit,
     modifier: Modifier = Modifier,
@@ -78,9 +83,16 @@ fun ChatView(
         }
     }
     val blocked = status == AgentState.BLOCKED
-    val prompt = remember(screen, blocked, chat.live) { if (chat.live && blocked && screen != null) readPrompt(screen) else null }
     val last = chat.items.lastOrNull()
-    LaunchedEffect(chat.items.size, last, status, prompt) {
+    // A question still waiting for its answer (the agent's status can lag behind it).
+    val asking = (last as? ChatItem.Tool)?.takeIf {
+        chat.live && it.name == QUESTION_TOOL && it.result == null && status != AgentState.WORKING
+    }
+    val questions = remember(asking?.id, asking?.input) { asking?.let { parseQuestions(it.input) } }
+    val prompt = remember(screen, blocked, chat.live, questions) {
+        if (questions == null && chat.live && blocked && screen != null) readPrompt(screen) else null
+    }
+    LaunchedEffect(chat.items.size, last, status, prompt, questions) {
         if (follow) list.scrollToItem(list.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1, Int.MAX_VALUE / 2)
     }
     SelectionContainer(modifier) {
@@ -100,7 +112,9 @@ fun ChatView(
                     )
                 }
             }
-            items(chat.items, key = { it.id }, contentType = { it::class }) { item ->
+            // The form takes the place of its call's row.
+            val shown = if (questions != null) chat.items.dropLast(1) else chat.items
+            items(shown, key = { it.id }, contentType = { it::class }) { item ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     chat.branches[item.id]?.let { BranchSwitcher(it, onBranch) }
                     when (item) {
@@ -122,6 +136,9 @@ fun ChatView(
                         )
                         TextButton(onClick = { onBranch(null) }) { Text(stringResource(R.string.chat_current_branch)) }
                     }
+                }
+                questions != null && asking != null -> item(key = "question-${asking.id}") {
+                    QuestionCard(asking.id, questions, answering, onAnswer)
                 }
                 prompt != null -> item(key = "prompt") { PromptCard(prompt, onKey, onShowTerminal) }
                 chat.live && status == AgentState.WORKING -> item(key = "working") {
@@ -186,31 +203,53 @@ private fun ToolRow(tool: ChatItem.Tool, waiting: Boolean) {
     var open by rememberSaveable(tool.id) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     val colors = LocalKelpieColors.current
+    val running = tool.result == null && !waiting
+    // A question reads better as its words than as a tool name and no summary.
+    val question = remember(tool.name, tool.input) {
+        if (tool.name == QUESTION_TOOL) parseQuestions(tool.input)?.firstOrNull()?.question else null
+    }
     Surface(
         color = scheme.surfaceContainer,
-        shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.small,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column {
             Row(
-                Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 12.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(tool.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1)
+                // A question set aside (to talk it over) did not fail: it was not answered.
+                val unanswered = question != null && tool.failed
+                Box(
+                    Modifier.size(7.dp).background(
+                        when {
+                            unanswered -> scheme.outline
+                            tool.failed -> colors.bad
+                            running -> colors.active
+                            else -> scheme.outline
+                        },
+                        CircleShape,
+                    ),
+                )
                 Text(
-                    tool.summary,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
+                    if (question != null) stringResource(R.string.chat_tool_question) else tool.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                )
+                Text(
+                    question ?: tool.summary,
+                    fontFamily = if (question != null) null else Mono,
+                    style = if (question != null) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 when {
+                    unanswered -> Text(stringResource(R.string.chat_question_unanswered), style = MetaStyle, color = scheme.onSurfaceVariant)
                     tool.failed -> Text(stringResource(R.string.chat_tool_failed), style = MetaStyle, color = colors.bad)
-                    tool.result == null && !waiting ->
-                        Text(stringResource(R.string.chat_tool_running), style = MetaStyle, color = colors.active)
+                    running -> Text(stringResource(R.string.chat_tool_running), style = MetaStyle, color = colors.active)
                 }
             }
             AnimatedVisibility(open) {

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">Kelpie</string>
 
     <string name="inbox">Inbox</string>
@@ -27,6 +27,7 @@
     <string name="inbox_no_hosts_title">No machines yet</string>
     <string name="inbox_no_agents">No agents running</string>
     <string name="inbox_all_quiet">All quiet</string>
+    <string name="inbox_nothing_needs_you">Nothing needs you</string>
     <plurals name="inbox_need_you">
         <item quantity="one">%1$d agent needs you</item>
         <item quantity="other">%1$d agents need you</item>
@@ -39,19 +40,45 @@
         <item quantity="one">%1$d finished</item>
         <item quantity="other">%1$d finished</item>
     </plurals>
+    <plurals name="count_terminals">
+        <item quantity="one">%1$d terminal</item>
+        <item quantity="other">%1$d terminals</item>
+    </plurals>
     <plurals name="count_idle">
         <item quantity="one">%1$d idle</item>
         <item quantity="other">%1$d idle</item>
     </plurals>
     <string name="section_done">Finished</string>
     <string name="all_hosts">All</string>
+    <string name="all_workspaces">All workspaces</string>
+    <string name="group_by_status">By status</string>
+    <string name="group_by_workspace">By workspace</string>
+    <!-- Shown while hosts are still connecting; %1$s is their names. -->
+    <string name="inbox_connecting">Connecting to %1$s…</string>
+    <string name="inbox_unreachable">Can’t reach %1$s</string>
+    <string name="inbox_connecting_title">Connecting…</string>
     <string name="agent_location">%1$s · %2$s › %3$s</string>
 
     <string name="host_disconnected">Not connected</string>
     <string name="host_connecting">Connecting…</string>
     <string name="host_connected_pq">Connected · post-quantum</string>
     <string name="host_connected_classic">Connected · classic key exchange</string>
-    <string name="host_connected_no_herdr">Connected · herdr is not running</string>
+    <!-- %1$s: the program the bridge gets agents from, "herdr" or "herdr-core". -->
+    <plurals name="question_title">
+        <item quantity="one">A question for you</item>
+        <item quantity="other">%1$d questions for you</item>
+    </plurals>
+    <string name="question_submit">Submit</string>
+    <string name="question_sending">Answering…</string>
+    <string name="question_any">choose any</string>
+    <string name="question_other">Something else</string>
+    <string name="question_other_hint">Your answer</string>
+    <string name="question_chat">Chat about this</string>
+    <string name="question_chat_hint">What would you like to talk over?</string>
+    <string name="question_back">Back to the questions</string>
+    <string name="chat_tool_question">Question</string>
+    <string name="chat_question_unanswered">not answered</string>
+    <string name="host_connected_no_server">Connected · %1$s is not running</string>
     <string name="host_unauthorized">Waiting for this phone to be authorized</string>
     <plurals name="via_jumps">
         <item quantity="one">via %1$d jump host</item>
@@ -89,7 +116,11 @@
     <string name="new_session">New session</string>
     <string name="new_session_no_hosts">No connected host can start sessions. Hosts need kelpie-bridge with sessions enabled (the default).</string>
     <string name="host">Host</string>
-    <string name="agent">Agent</string>
+    <string name="agent">Run</string>
+    <!-- A plain shell, offered next to the agents in the new session form. -->
+    <string name="session_terminal">Terminal</string>
+    <string name="open_terminal">Open terminal</string>
+    <string name="opening_terminal">Opening terminal…</string>
     <string name="more_agents">More agents</string>
     <string name="directory">Directory</string>
     <string name="open_in">Open in</string>
@@ -104,7 +135,8 @@
 
     <string name="close_session">Close session</string>
     <string name="close_session_title">Close %1$s?</string>
-    <string name="close_session_text">The agent is stopped and its pane closed in herdr, with its tab or workspace if nothing else is open there. Anything it has not saved is lost.</string>
+    <string name="close_shell_text">The shell and whatever runs in it are ended, and its pane closed, with its tab or workspace if nothing else is open there.</string>
+    <string name="close_session_text">The agent is stopped and its pane closed, with its tab or workspace if nothing else is open there. Anything it has not saved is lost.</string>
 
     <string name="settings_appearance">Appearance</string>
     <string name="settings_theme">Theme</string>
@@ -114,7 +146,7 @@
     <string name="settings_terminal">Terminal</string>
     <string name="settings_text_size">Text size</string>
     <string name="settings_text_size_value">%1$d sp</string>
-    <string name="settings_text_size_sample">~/proj $ cargo test\nok. 34 passed; 0 failed</string>
+    <string name="settings_text_size_sample" tools:ignore="Typos">~/proj $ cargo test\nok. 34 passed; 0 failed</string>
     <string name="settings_sessions">Sessions</string>
     <string name="settings_confirm_close">Ask before closing</string>
     <string name="settings_confirm_close_text">Confirm before a session is closed from the agent\'s menu.</string>
@@ -160,6 +192,7 @@
     <string name="settings_about">About</string>
     <string name="settings_version">Kelpie %1$s</string>
     <string name="settings_license">Free software under the GNU AGPL v3.</string>
+    <string name="settings_fonts">Set in Inter and JetBrains Mono, under the SIL Open Font License.</string>
     <string name="settings_source">Source code</string>
 
     <string name="attach">Attach a file</string>
@@ -191,7 +224,6 @@
     <string name="terminal_ended_code">The terminal ended (exit %1$d).</string>
     <string name="terminal_failed">The terminal disconnected: %1$s</string>
     <string name="terminal_reconnect">Reconnect</string>
-    <string name="terminal_keyboard">Show keyboard</string>
     <string name="terminal_scrolled_back">Back to the bottom</string>
     <string name="reply_hint">Reply</string>
 </resources>

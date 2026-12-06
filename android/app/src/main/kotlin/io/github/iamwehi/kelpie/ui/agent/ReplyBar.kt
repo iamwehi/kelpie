@@ -43,12 +43,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.iamwehi.kelpie.R
 import io.github.iamwehi.kelpie.ui.theme.LocalKelpieColors
+import io.github.iamwehi.kelpie.ui.theme.Mono
 
 /**
  * Quick keys and a reply field; a reply is sent followed by Enter. The paperclip sends an image or
@@ -161,7 +161,7 @@ private fun KeyCap(label: String, onClick: () -> Unit) {
     ) {
         Text(
             label,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = Mono,
             style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
         )
