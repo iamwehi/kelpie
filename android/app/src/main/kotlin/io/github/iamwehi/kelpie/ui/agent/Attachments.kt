@@ -19,8 +19,17 @@ fun describe(resolver: ContentResolver, uri: Uri): PickedFile {
             size = c.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 && !c.isNull(it) }?.let(c::getLong)
         }
     }
-    return PickedFile(name ?: uri.lastPathSegment ?: "upload", size?.takeIf { it >= 0 })
+    // The file's own size: the provider's index can lag behind a file that changed.
+    val actual = runCatching { resolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull()
+    return PickedFile(name ?: uri.lastPathSegment ?: "upload", sizeOf(actual, size))
 }
+
+/**
+ * The size to announce for an upload: the file's own ([actual], from its descriptor), else what
+ * the provider's index says ([indexed]); negative means unknown (a pipe, or a provider that
+ * does not say).
+ */
+fun sizeOf(actual: Long?, indexed: Long?): Long? = actual?.takeIf { it >= 0 } ?: indexed?.takeIf { it >= 0 }
 
 /**
  * Feeds [input] to kelpie-core one chunk at a time, so a file is never held in memory whole.
