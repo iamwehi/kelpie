@@ -14,12 +14,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
@@ -48,7 +53,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.iamwehi.kelpie.R
 import io.github.iamwehi.kelpie.core.AgentRecord
 import io.github.iamwehi.kelpie.core.AgentState
+import io.github.iamwehi.kelpie.core.ConnectionStatus
+import io.github.iamwehi.kelpie.core.HostRecord
 import io.github.iamwehi.kelpie.data.HostsRepository
+import io.github.iamwehi.kelpie.data.InboxGrouping
+import io.github.iamwehi.kelpie.data.UiPreferences
 import io.github.iamwehi.kelpie.ui.EmptyState
 import io.github.iamwehi.kelpie.ui.Mascot
 import io.github.iamwehi.kelpie.ui.SectionLabel
@@ -66,23 +75,67 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+/** How far along a host's connection is, as the inbox tells it. */
+enum class HostLink { CONNECTED, CONNECTING, UNREACHABLE }
+
 /** A host the inbox can be filtered by. */
-data class HostFilter(val id: String, val label: String)
+data class HostFilter(val id: String, val label: String, val link: HostLink = HostLink.CONNECTED)
+
+/** A workspace (on one host) the inbox can be narrowed to, or grouped by. */
+data class WorkspaceFilter(val hostId: String, val workspaceId: String, val label: String, val hostLabel: String) {
+    val key: String get() = "$hostId/$workspaceId"
+}
 
 data class InboxState(
     val agents: List<AgentRecord> = emptyList(),
     val hosts: List<HostFilter> = emptyList(),
     val selectedHost: String? = null,
+    /** The workspaces of the agents the host filter leaves, to narrow further. */
+    val workspaces: List<WorkspaceFilter> = emptyList(),
+    /** [WorkspaceFilter.key] of the workspace shown alone. */
+    val selectedWorkspace: String? = null,
+    val grouping: InboxGrouping = InboxGrouping.STATUS,
     val refreshing: Boolean = false,
     val hasHosts: Boolean = false,
-)
+    /** The paired hosts are known (read from storage). */
+    val loaded: Boolean = false,
+) {
+    /** Hosts not connected yet: their agents are still to come. */
+    val connecting: List<HostFilter> get() = hosts.filter { it.link == HostLink.CONNECTING }
+    val unreachable: List<HostFilter> get() = hosts.filter { it.link == HostLink.UNREACHABLE }
+}
 
 /** Agents of the selected host (all hosts when `hostId` is null), keeping the inbox order. */
 fun filterAgents(agents: List<AgentRecord>, hostId: String?): List<AgentRecord> =
     if (hostId == null) agents else agents.filter { it.hostId == hostId }
+
+/** As [filterAgents], and of one workspace ([WorkspaceFilter.key]) when [workspace] is set. */
+fun filterAgents(agents: List<AgentRecord>, hostId: String?, workspace: String?): List<AgentRecord> =
+    filterAgents(agents, hostId).filter { workspace == null || workspaceOf(it).key == workspace }
+
+fun workspaceOf(agent: AgentRecord) = WorkspaceFilter(agent.hostId, agent.workspaceId, agent.workspace, agent.hostLabel)
+
+/**
+ * The workspaces [agents] are in, by host and then name: a steady order, unlike the inbox's,
+ * which follows what the agents are doing.
+ */
+fun workspacesOf(agents: List<AgentRecord>): List<WorkspaceFilter> =
+    agents.map(::workspaceOf)
+        .distinctBy { it.key }
+        .sortedWith(compareBy({ it.hostLabel.lowercase() }, { it.label.lowercase() }, { it.key }))
+
+/** The link a host is at, given its connection [status] and the link it was at before. */
+fun linkOf(status: ConnectionStatus?, previous: HostLink?): HostLink = when (status) {
+    is ConnectionStatus.Connected -> HostLink.CONNECTED
+    is ConnectionStatus.Failed, is ConnectionStatus.Unauthorized -> HostLink.UNREACHABLE
+    // Retrying a host that failed is not news: it stays unreachable until it answers.
+    is ConnectionStatus.Connecting, is ConnectionStatus.Disconnected, null ->
+        if (previous == HostLink.UNREACHABLE) HostLink.UNREACHABLE else HostLink.CONNECTING
+}
 
 /** The groups the inbox is split into, most pressing first. */
 enum class InboxSection { ATTENTION, WORKING, DONE, QUIET }
@@ -100,28 +153,68 @@ fun groupAgents(agents: List<AgentRecord>): List<Pair<InboxSection, List<AgentRe
     return InboxSection.entries.mapNotNull { section -> bySection[section]?.let { section to it } }
 }
 
-class InboxViewModel(private val repository: HostsRepository) : ViewModel() {
-    private val selected = MutableStateFlow<String?>(null)
+/**
+ * Splits [agents] by workspace, the workspace with the most pressing agent first (then the
+ * inbox order); within each, the inbox order.
+ */
+fun groupByWorkspace(agents: List<AgentRecord>): List<Pair<WorkspaceFilter, List<AgentRecord>>> =
+    agents.groupBy { workspaceOf(it).key }
+        .values
+        .sortedBy { members -> members.minOf { sectionOf(it.status).ordinal } }
+        .map { members -> workspaceOf(members.first()) to members }
+
+private data class Loaded(
+    val agents: List<AgentRecord>,
+    val hosts: List<HostRecord>,
+    val links: Map<String, HostLink>,
+    val loaded: Boolean,
+)
+
+private data class Selection(val host: String? = null, val workspace: String? = null)
+
+class InboxViewModel(private val repository: HostsRepository, private val preferences: UiPreferences) : ViewModel() {
+    private val selection = MutableStateFlow(Selection())
     private val refreshing = MutableStateFlow(false)
+    private val links = repository.hostStates.runningFold(emptyMap<String, HostLink>()) { previous, states ->
+        states.associate { it.id to linkOf(it.status, previous[it.id]) }
+    }
 
     val state: StateFlow<InboxState> = combine(
-        repository.agents,
-        repository.hosts,
-        selected,
+        combine(repository.agents, repository.hosts, links, repository.hostsLoaded) { agents, hosts, hostLinks, loaded ->
+            Loaded(agents, hosts, hostLinks, loaded)
+        },
+        selection,
         refreshing,
-    ) { agents, hosts, selectedHost, isRefreshing ->
-        val host = selectedHost?.takeIf { id -> hosts.any { it.id == id } }
+        preferences.inboxGrouping,
+    ) { (agents, hosts, hostLinks, loaded), chosen, isRefreshing, grouping ->
+        val host = chosen.host?.takeIf { id -> hosts.any { it.id == id } }
+        val ofHost = filterAgents(agents, host)
+        val workspaces = workspacesOf(ofHost)
+        val workspace = chosen.workspace?.takeIf { key -> workspaces.any { it.key == key } }
         InboxState(
-            agents = filterAgents(agents, host),
-            hosts = hosts.map { HostFilter(it.id, it.label) },
+            agents = filterAgents(ofHost, null, workspace),
+            hosts = hosts.map { HostFilter(it.id, it.label, hostLinks[it.id] ?: HostLink.CONNECTING) },
             selectedHost = host,
+            workspaces = workspaces,
+            selectedWorkspace = workspace,
+            grouping = grouping,
             refreshing = isRefreshing,
             hasHosts = hosts.isNotEmpty(),
+            loaded = loaded,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InboxState())
 
+    /** Shows one host's agents (all when null); the workspace chosen on another host goes. */
     fun select(hostId: String?) {
-        selected.value = hostId
+        selection.value = Selection(host = hostId)
+    }
+
+    fun selectWorkspace(key: String?) {
+        selection.value = selection.value.copy(workspace = key)
+    }
+
+    fun setGrouping(grouping: InboxGrouping) {
+        viewModelScope.launch { preferences.setInboxGrouping(grouping) }
     }
 
     fun refresh() {
@@ -138,12 +231,13 @@ class InboxViewModel(private val repository: HostsRepository) : ViewModel() {
 @Composable
 fun InboxScreen(
     repository: HostsRepository,
+    preferences: UiPreferences,
     selected: Pair<String, String>?,
     onOpen: (AgentRecord) -> Unit,
     onAddHost: () -> Unit,
     onNewSession: (hostId: String?) -> Unit,
 ) {
-    val vm = viewModel { InboxViewModel(repository) }
+    val vm = viewModel { InboxViewModel(repository, preferences) }
     val state by vm.state.collectAsStateWithLifecycle()
     val colors = LocalKelpieColors.current
     // Keeps "5 minutes ago" current.
@@ -154,6 +248,22 @@ fun InboxScreen(
         }
     }
     val groups = remember(state.agents) { groupAgents(state.agents) }
+    val byWorkspace = remember(state.agents) { groupByWorkspace(state.agents) }
+    // Grouping by workspace is moot when one workspace is shown.
+    val grouped = state.grouping == InboxGrouping.WORKSPACE && state.selectedWorkspace == null
+    val sectionNames = InboxSection.entries.associateWith { sectionName(it) }
+    val sections: List<Triple<String, String, List<AgentRecord>>> = if (grouped) {
+        byWorkspace.map { (workspace, agents) ->
+            val name = if (state.selectedHost == null && state.hosts.size > 1) {
+                "${workspace.label} · ${workspace.hostLabel}"
+            } else {
+                workspace.label
+            }
+            Triple("ws:${workspace.key}", name, agents)
+        }
+    } else {
+        groups.map { (section, agents) -> Triple(section.name, sectionNames.getValue(section), agents) }
+    }
     Scaffold(
         floatingActionButton = {
             if (state.hasHosts) {
@@ -172,7 +282,9 @@ fun InboxScreen(
             onRefresh = vm::refresh,
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
-            if (!state.hasHosts) {
+            if (!state.loaded) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            } else if (!state.hasHosts) {
                 EmptyState(stringResource(R.string.inbox_no_hosts_title), stringResource(R.string.inbox_no_hosts)) {
                     Button(onClick = onAddHost) { Text(stringResource(R.string.add_host)) }
                 }
@@ -182,10 +294,13 @@ fun InboxScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    item(key = "summary") { Summary(state.agents) }
+                    item(key = "summary") { Summary(state.agents, loading = state.connecting.isNotEmpty()) }
+                    if (state.connecting.isNotEmpty() || state.unreachable.isNotEmpty()) {
+                        item(key = "links") { Links(state.connecting, state.unreachable, Modifier.animateItem()) }
+                    }
                     if (state.hosts.size > 1) {
                         item(key = "hosts") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ChipRow {
                                 item {
                                     FilterChip(
                                         selected = state.selectedHost == null,
@@ -199,19 +314,30 @@ fun InboxScreen(
                                         selected = state.selectedHost == host.id,
                                         onClick = { vm.select(host.id) },
                                         label = { Text(host.label) },
+                                        leadingIcon = { LinkMark(host.link) },
                                         shape = CircleShape,
                                     )
                                 }
                             }
                         }
                     }
-                    groups.forEach { (section, agents) ->
-                        item(key = section.name) {
+                    if (state.workspaces.size > 1) {
+                        item(key = "workspaces") {
+                            WorkspaceRow(
+                                state = state,
+                                onSelect = vm::selectWorkspace,
+                                onGrouping = vm::setGrouping,
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
+                    }
+                    sections.forEach { (key, name, agents) ->
+                        item(key = key) {
                             SectionLabel(
-                                stringResource(sectionLabel(section)),
+                                name,
                                 Modifier.animateItem().padding(start = 4.dp, top = 12.dp, bottom = 2.dp),
                                 count = agents.size,
-                                color = if (section == InboxSection.ATTENTION) {
+                                color = if (key == InboxSection.ATTENTION.name) {
                                     Tone.WARN.color()
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -234,6 +360,121 @@ fun InboxScreen(
     }
 }
 
+@Composable
+private fun sectionName(section: InboxSection): String = stringResource(sectionLabel(section))
+
+/** Filter chips in one line, centered when they fit and scrolling when they do not. */
+@Composable
+private fun ChipRow(modifier: Modifier = Modifier, content: LazyListScope.() -> Unit) {
+    LazyRow(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+/** On a host's chip: a spinner while it connects, a red dot when it cannot be reached. */
+@Composable
+private fun LinkMark(link: HostLink) {
+    when (link) {
+        HostLink.CONNECTED -> {}
+        HostLink.CONNECTING -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+        HostLink.UNREACHABLE -> Box(Modifier.size(8.dp).background(Tone.BAD.color(), CircleShape))
+    }
+}
+
+/** "Connecting to …" while hosts are still on their way, and which cannot be reached. */
+@Composable
+private fun Links(connecting: List<HostFilter>, unreachable: List<HostFilter>, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    Column(
+        modifier.fillMaxWidth().padding(vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (connecting.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                Text(
+                    stringResource(R.string.inbox_connecting, connecting.joinToString(", ") { it.label }),
+                    style = MetaStyle,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (unreachable.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(8.dp).background(Tone.BAD.color(), CircleShape))
+                Text(
+                    stringResource(R.string.inbox_unreachable, unreachable.joinToString(", ") { it.label }),
+                    style = MetaStyle,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** The workspaces to narrow the inbox to, and the switch between grouping by status and by workspace. */
+@Composable
+private fun WorkspaceRow(
+    state: InboxState,
+    onSelect: (String?) -> Unit,
+    onGrouping: (InboxGrouping) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // Across hosts, a workspace's name may not say which host it is on.
+    val showHost = state.selectedHost == null && state.hosts.size > 1
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        ChipRow {
+            item(key = "all") {
+                FilterChip(
+                    selected = state.selectedWorkspace == null,
+                    onClick = { onSelect(null) },
+                    label = { Text(stringResource(R.string.all_workspaces)) },
+                    shape = CircleShape,
+                )
+            }
+            items(state.workspaces, key = { it.key }) { workspace ->
+                FilterChip(
+                    selected = state.selectedWorkspace == workspace.key,
+                    onClick = { onSelect(if (state.selectedWorkspace == workspace.key) null else workspace.key) },
+                    label = {
+                        Text(workspace.label)
+                        if (showHost) {
+                            Text(
+                                " · ${workspace.hostLabel}",
+                                style = MetaStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    shape = CircleShape,
+                )
+            }
+        }
+        if (state.selectedWorkspace == null) {
+            SingleChoiceSegmentedButtonRow {
+                listOf(InboxGrouping.STATUS to R.string.group_by_status, InboxGrouping.WORKSPACE to R.string.group_by_workspace)
+                    .forEachIndexed { index, (grouping, label) ->
+                        SegmentedButton(
+                            selected = state.grouping == grouping,
+                            onClick = { onGrouping(grouping) },
+                            shape = SegmentedButtonDefaults.itemShape(index, 2),
+                            icon = {},
+                            label = { Text(stringResource(label), style = MaterialTheme.typography.labelMedium) },
+                        )
+                    }
+            }
+        }
+    }
+}
+
 private fun sectionLabel(section: InboxSection): Int = when (section) {
     InboxSection.ATTENTION -> R.string.status_blocked
     InboxSection.WORKING -> R.string.status_working
@@ -243,7 +484,7 @@ private fun sectionLabel(section: InboxSection): Int = when (section) {
 
 /** The header card: how many agents are waiting (amber when any are), and what the rest are doing. */
 @Composable
-private fun Summary(agents: List<AgentRecord>) {
+private fun Summary(agents: List<AgentRecord>, loading: Boolean) {
     val colors = LocalKelpieColors.current
     val scheme = MaterialTheme.colorScheme
     val counts = InboxSection.entries.associateWith { section -> agents.count { sectionOf(it.status) == section } }
@@ -270,6 +511,7 @@ private fun Summary(agents: List<AgentRecord>) {
                     Text(
                         when {
                             waiting > 0 -> pluralStringResource(R.plurals.inbox_need_you, waiting, waiting)
+                            agents.isEmpty() && loading -> stringResource(R.string.inbox_connecting_title)
                             agents.isEmpty() -> stringResource(R.string.inbox_no_agents)
                             else -> stringResource(R.string.inbox_all_quiet)
                         },

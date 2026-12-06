@@ -173,6 +173,7 @@ fun KelpieNavigation(
                 ) {
                     InboxScreen(
                         repository,
+                        preferences,
                         selected = selectedAgent,
                         onOpen = { backStack.showDetail(AgentRoute(it.hostId, it.paneId)) },
                         onAddHost = { switchTo(HostsRoute); backStack.add(AddHostRoute) },

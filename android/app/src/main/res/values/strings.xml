@@ -45,6 +45,13 @@
     </plurals>
     <string name="section_done">Finished</string>
     <string name="all_hosts">All</string>
+    <string name="all_workspaces">All workspaces</string>
+    <string name="group_by_status">By status</string>
+    <string name="group_by_workspace">By workspace</string>
+    <!-- Shown while hosts are still connecting; %1$s is their names. -->
+    <string name="inbox_connecting">Connecting to %1$s…</string>
+    <string name="inbox_unreachable">Can’t reach %1$s</string>
+    <string name="inbox_connecting_title">Connecting…</string>
     <string name="agent_location">%1$s · %2$s › %3$s</string>
 
     <string name="host_disconnected">Not connected</string>

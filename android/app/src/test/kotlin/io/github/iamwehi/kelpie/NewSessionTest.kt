@@ -11,7 +11,7 @@ import org.junit.Test
 
 class NewSessionTest {
     private fun running(host: String, agent: String?) =
-        AgentRecord(host, host, "w1:p1", agent, AgentState.IDLE, 0u, "ws", "tab", null)
+        AgentRecord(host, host, "w1:p1", agent, AgentState.IDLE, 0u, "ws", "w1", "tab", null)
 
     @Test
     fun agentsInUseOnTheHostComeFirst() {
