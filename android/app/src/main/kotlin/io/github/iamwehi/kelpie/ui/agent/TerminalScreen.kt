@@ -43,7 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -56,6 +55,7 @@ import io.github.iamwehi.kelpie.data.HostsRepository
 import io.github.iamwehi.kelpie.data.UiPreferences
 import io.github.iamwehi.kelpie.ui.theme.LocalKelpieColors
 import kotlinx.coroutines.delay
+import io.github.iamwehi.kelpie.ui.theme.Mono
 
 /**
  * An agent's terminal screen filling the whole display: system bars hidden (swipe to peek), the
@@ -188,7 +188,7 @@ private fun PolledTerminalScreen(
                 SelectionContainer(Modifier.fillMaxSize().verticalScroll(vertical).horizontalScroll(rememberScrollState())) {
                     Text(
                         state.output ?: stringResource(R.string.loading_output),
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = Mono,
                         fontSize = fontSize.sp,
                         lineHeight = (fontSize * 1.2f).sp,
                         softWrap = false,

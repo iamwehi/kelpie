@@ -11,7 +11,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::backend::{Backend, BackendError};
 use kelpie_proto::{MAX_TRANSCRIPT_TEXT, MAX_TRANSCRIPT_TOOL_TEXT, TranscriptItem};
 use serde::Deserialize;
 use serde_json::Value;
@@ -43,52 +42,25 @@ pub(super) fn default_dir() -> Option<PathBuf> {
 /// herdr knows the session when its Claude integration is installed (`agent_session`: an id or
 /// the transcript's path). Otherwise Claude Code's own `sessions/<pid>.json` names the session of
 /// each running process, and the backend knows the pane's processes.
-pub(super) async fn locate(
-    backend: &Backend,
-    dir: &Path,
-    pane: &AgentPane,
-) -> Result<Located, TranscriptError> {
-    let mut pids = Vec::new();
-    if pane.session.is_none() {
-        pids = match (&pane.pids, backend) {
-            (Some(pids), _) => pids.clone(),
-            (None, Backend::Herdr(herdr)) => herdr
-                .pane_process_info(&pane.pane_id)
-                .await
-                .map_err(BackendError::from)?
-                .foreground_processes
-                .iter()
-                .map(|p| p.pid)
-                .collect(),
-            (None, Backend::Core(_)) => Vec::new(),
-        };
-    }
-    let dir = dir.to_owned();
-    let session = pane.session.clone();
-    let directories: Vec<String> = [&pane.foreground_cwd, &pane.cwd]
-        .into_iter()
-        .flatten()
-        .cloned()
-        .collect();
-    tokio::task::spawn_blocking(move || {
-        if let Some(session) = session {
-            return match session {
-                SessionRef::Path(path) => file_inside(&dir.join("projects"), Path::new(&path)),
-                SessionRef::Id(id) => by_id(&dir, &id, &directories),
-            }
-            .ok_or(TranscriptError::NotFound);
+pub(super) fn locate(dir: &Path, pane: &AgentPane) -> Result<Located, TranscriptError> {
+    let directories: Vec<String> = pane.directories().map(str::to_owned).collect();
+    if let Some(session) = &pane.session {
+        return match session {
+            SessionRef::Path(path) => file_inside(&dir.join("projects"), Path::new(path)),
+            SessionRef::Id(id) => by_id(dir, id, &directories),
         }
-        pids.iter()
-            .filter_map(|pid| session_of_process(&dir, *pid))
-            .find_map(|(id, cwd)| {
-                let mut hints = vec![cwd];
-                hints.extend(directories.iter().cloned());
-                by_id(&dir, &id, &hints)
-            })
-            .ok_or(TranscriptError::NotFound)
-    })
-    .await
-    .map_err(std::io::Error::other)?
+        .ok_or(TranscriptError::NotFound);
+    }
+    pane.pids
+        .iter()
+        .flatten()
+        .filter_map(|pid| session_of_process(dir, *pid))
+        .find_map(|(id, cwd)| {
+            let mut hints = vec![cwd];
+            hints.extend(directories.iter().cloned());
+            by_id(dir, &id, &hints)
+        })
+        .ok_or(TranscriptError::NotFound)
 }
 
 /// A transcript named by its session id: in the project directory of one of `directories` (the

@@ -38,7 +38,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -49,6 +48,7 @@ import io.github.iamwehi.kelpie.data.UiPreferences
 import io.github.iamwehi.kelpie.ui.SectionLabel
 import io.github.iamwehi.kelpie.ui.theme.LocalKelpieColors
 import io.github.iamwehi.kelpie.ui.theme.MetaStyle
+import io.github.iamwehi.kelpie.ui.theme.Mono
 
 /** Where a started session went, and the prompt left to send if the agent was not ready. */
 data class StartedSession(val hostId: String, val paneId: String, val draft: String?)
@@ -139,7 +139,7 @@ fun NewSessionScreen(
                         onValueChange = vm::setDirectory,
                         singleLine = true,
                         enabled = enabled,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth(),
                     )

@@ -13,8 +13,10 @@
 //! | `hermes` | SQLite | [`hermes`] |
 //!
 //! Which conversation belongs to a pane comes from herdr (`agent_session`, reported by herdr's
-//! agent integrations) or, for Claude Code, from its own bookkeeping (which is all there is on
-//! herdr-core: its other agents can only be shown as a terminal). When there is no adapter or
+//! agent integrations). Without that (on herdr-core, or without the integration) it comes from
+//! the agent's process ([`process`]): Claude Code's own record of it, else the file the agent
+//! holds open, else the newest conversation of its directory written since it started
+//! (opencode's also by the session title it puts in the terminal's). When there is no adapter or
 //! no record, the request fails with 404 and the app shows the terminal instead.
 //!
 //! These formats are internal to the agents and change: adapters skip whatever they do not
@@ -45,6 +47,7 @@ pub mod codex;
 pub mod hermes;
 pub mod opencode;
 pub mod pi;
+pub(crate) mod process;
 
 const MAX_SUMMARY: usize = 200;
 /// Input fields that say what a tool call does, most telling first.
@@ -184,6 +187,8 @@ pub(crate) struct AgentPane {
     pub(crate) foreground_cwd: Option<String>,
     /// The foreground processes, when already known (herdr-core); else asked of herdr.
     pub(crate) pids: Option<Vec<u32>>,
+    /// The terminal's title, as the agent set it.
+    pub(crate) title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +208,7 @@ impl AgentPane {
             cwd: pane.cwd,
             foreground_cwd: pane.foreground_cwd,
             pids: None,
+            title: None,
             pane_id: pane.pane_id,
         }
     }
@@ -223,8 +229,18 @@ impl AgentPane {
                     .into_iter()
                     .collect(),
             ),
+            title: Some(terminal.title).filter(|t| !t.is_empty()),
             pane_id: terminal.address,
         }
+    }
+
+    /// The directories the agent may have been started in, most likely first.
+    pub(crate) fn directories(&self) -> impl Iterator<Item = &str> {
+        let fallback = self
+            .cwd
+            .as_deref()
+            .filter(|c| Some(*c) != self.foreground_cwd.as_deref());
+        self.foreground_cwd.as_deref().into_iter().chain(fallback)
     }
 }
 
@@ -287,30 +303,39 @@ pub(crate) async fn read(
     if !policy.enabled() {
         return Err(TranscriptError::Disabled);
     }
-    let pane = match herdr {
+    let mut pane = match herdr {
         Backend::Herdr(client) => AgentPane::herdr(client.pane_get(pane_id).await?),
         Backend::Core(client) => AgentPane::core(client.get(pane_id).await?),
     };
+    if let (None, None, Backend::Herdr(client)) = (&pane.session, &pane.pids, herdr) {
+        // Nothing reported: the agent's processes are the way to its conversation.
+        let info = client.pane_process_info(pane_id).await?;
+        pane.pids = Some(info.foreground_processes.iter().map(|p| p.pid).collect());
+    }
     let agent = pane.agent.clone().ok_or(TranscriptError::NoAgent)?;
     let unsupported = || TranscriptError::Unsupported(agent.clone());
     type Reader = fn(&Located, Option<&str>, Option<&str>) -> Result<Page, TranscriptError>;
     let (located, reader): (Located, Reader) = match agent.as_str() {
         "claude" => {
-            let dir = policy.claude_dir.as_deref().ok_or_else(unsupported)?;
-            (claude::locate(herdr, dir, &pane).await?, claude::read)
+            let dir = policy.claude_dir.clone().ok_or_else(unsupported)?;
+            (
+                blocking(move || claude::locate(&dir, &pane)).await?,
+                claude::read,
+            )
         }
         "codex" => {
             let dir = policy.codex_dir.clone().ok_or_else(unsupported)?;
-            let located = blocking(move || codex::locate(&dir, &pane)).await?;
+            let located = blocking(move || codex::locate(&dir, &pane, &inspect(&pane))).await?;
             (located, codex::read)
         }
         "pi" => {
             let dir = policy.pi_dir.clone().ok_or_else(unsupported)?;
-            (blocking(move || pi::locate(&dir, &pane)).await?, pi::read)
+            let located = blocking(move || pi::locate(&dir, &pane, &inspect(&pane))).await?;
+            (located, pi::read)
         }
         "opencode" => {
             let db = policy.opencode_db.clone().ok_or_else(unsupported)?;
-            let located = blocking(move || opencode::locate(&db, &pane)).await?;
+            let located = blocking(move || opencode::locate(&db, &pane, &inspect(&pane))).await?;
             (located, opencode::read)
         }
         "hermes" => {
@@ -343,6 +368,14 @@ pub(crate) async fn read(
         branches: page.branches,
         live: page.live,
     })
+}
+
+/// The agent's processes, when they are what finds its conversation.
+fn inspect(pane: &AgentPane) -> process::Process {
+    match (&pane.session, &pane.pids) {
+        (None, Some(pids)) => process::Process::inspect(pids),
+        _ => process::Process::default(),
+    }
 }
 
 async fn blocking<T: Send + 'static>(
@@ -392,6 +425,35 @@ fn is_session_id(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// When `path` last changed.
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Of `files`, the one changed last that `process` can have written (changed since it started).
+fn newest_written(
+    files: impl IntoIterator<Item = PathBuf>,
+    process: &process::Process,
+) -> Option<PathBuf> {
+    files
+        .into_iter()
+        .filter_map(|file| Some((modified(&file)?, file)))
+        .filter(|(time, _)| process.since(*time))
+        .max_by_key(|(time, _)| *time)
+        .map(|(_, file)| file)
+}
+
+/// The first line of `path` as JSON: the header of agents' session files. It can hold long
+/// instructions, so up to 1 MiB of it is read.
+fn first_line(path: &Path) -> Option<Value> {
+    use io::Read;
+    let mut line = String::new();
+    BufReader::new(File::open(path).ok()?.take(1 << 20))
+        .read_line(&mut line)
+        .ok()?;
+    serde_json::from_str(&line).ok()
 }
 
 /// Opens an agent's database without ever writing to it.
@@ -475,15 +537,42 @@ pub(crate) fn clip(text: &str, max: usize) -> String {
 /// A tool call item from the call's `input` (any JSON; null for none).
 fn tool_call(id: String, tool_id: &str, name: &str, input: Option<&Value>) -> TranscriptItem {
     let input = input.filter(|input| !input.is_null());
+    let text = match (name, input) {
+        // The app draws the questions as a form, which needs all of them.
+        (QUESTION_TOOL, Some(input)) => serde_json::to_string_pretty(&shorten_previews(input))
+            .ok()
+            .map(|json| clip(&json, kelpie_proto::MAX_TRANSCRIPT_QUESTION_TEXT)),
+        _ => input
+            .and_then(|input| serde_json::to_string_pretty(input).ok())
+            .map(|json| clip(&json, kelpie_proto::MAX_TRANSCRIPT_TOOL_TEXT)),
+    };
     TranscriptItem::ToolCall {
         id,
         tool_id: tool_id.to_owned(),
         name: name.to_owned(),
         summary: input.map(summary).unwrap_or_default(),
-        input: input
-            .and_then(|input| serde_json::to_string_pretty(input).ok())
-            .map(|json| clip(&json, kelpie_proto::MAX_TRANSCRIPT_TOOL_TEXT)),
+        input: text,
     }
+}
+
+/// Claude Code's tool for asking the user questions.
+const QUESTION_TOOL: &str = "AskUserQuestion";
+/// Bytes of an option's preview kept: the app only needs to know there is one.
+const MAX_PREVIEW: usize = 280;
+
+/// `input` with each option's `preview` (a mockup or code, possibly long) cut short.
+fn shorten_previews(input: &Value) -> Value {
+    let mut input = input.clone();
+    for question in input["questions"].as_array_mut().into_iter().flatten() {
+        for option in question["options"].as_array_mut().into_iter().flatten() {
+            if let Some(preview) = option.get_mut("preview")
+                && let Some(text) = preview.as_str()
+            {
+                *preview = Value::String(clip(text, MAX_PREVIEW));
+            }
+        }
+    }
+    input
 }
 
 /// One line for a tool call: the first line of its most telling input field.
@@ -516,7 +605,41 @@ fn content_text(content: Option<&Value>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn questions_are_sent_whole_with_previews_cut_short() {
+        let option = |n: usize| json!({"label": format!("Option {n}"), "description": "d".repeat(300), "preview": "p".repeat(5000)});
+        let questions: Vec<Value> = (0..4)
+            .map(|q| {
+                json!({"question": format!("Q{q}?"), "header": "H", "multiSelect": false,
+                            "options": (0..4).map(option).collect::<Vec<_>>()})
+            })
+            .collect();
+        let input = json!({"questions": questions});
+        let TranscriptItem::ToolCall {
+            input: Some(text), ..
+        } = tool_call("c".into(), "t", QUESTION_TOOL, Some(&input))
+        else {
+            panic!("not a tool call");
+        };
+        let sent: Value = serde_json::from_str(&text).expect("whole JSON");
+        assert_eq!(sent["questions"].as_array().unwrap().len(), 4);
+        let preview = sent["questions"][3]["options"][3]["preview"]
+            .as_str()
+            .unwrap();
+        assert!(preview.len() < 300 && preview.ends_with('…'));
+        // Other tools keep the short cut.
+        let TranscriptItem::ToolCall {
+            input: Some(text), ..
+        } = tool_call("c".into(), "t", "Other", Some(&input))
+        else {
+            panic!("not a tool call");
+        };
+        assert!(text.len() <= kelpie_proto::MAX_TRANSCRIPT_TOOL_TEXT + '…'.len_utf8());
+    }
 
     #[test]
     fn clip_respects_character_boundaries() {

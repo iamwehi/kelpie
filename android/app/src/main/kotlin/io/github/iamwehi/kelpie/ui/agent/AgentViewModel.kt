@@ -47,6 +47,9 @@ data class AgentUiState(
     val uploadProgress: Float? = null,
 )
 
+/** Time between the keys of an answer, for the agent's screen to catch up. */
+private const val STEP_DELAY_MS = 350L
+
 /** One agent's screen text (polled) and input, shared by the detail and full-screen views. */
 class AgentViewModel(
     private val repository: HostsRepository,
@@ -60,6 +63,10 @@ class AgentViewModel(
     private val uploaded = Channel<String>(Channel.BUFFERED)
     private val errors = Channel<String>(Channel.BUFFERED)
     private val closedEvents = Channel<Unit>(Channel.CONFLATED)
+    private val answeringState = MutableStateFlow(false)
+
+    /** Answers to the agent's questions are being sent. */
+    val answering: StateFlow<Boolean> = answeringState
 
     /** The conversation as messages, when the host can read the agent's transcript. */
     val chat = ChatFeed(repository, hostId, paneId)
@@ -133,6 +140,33 @@ class AgentViewModel(
                 chat.refresh()
             } catch (e: KelpieException) {
                 errors.trySend(e.message ?: e.toString())
+            }
+        }
+    }
+
+    /**
+     * Sends [steps] one at a time, a moment apart: the agent's picker reads each key with what the
+     * one before changed on its screen.
+     */
+    fun answer(steps: List<InputStep>) {
+        if (answeringState.value || steps.isEmpty()) return
+        viewModelScope.launch {
+            answeringState.value = true
+            try {
+                steps.forEachIndexed { index, step ->
+                    if (index > 0) delay(STEP_DELAY_MS)
+                    when (step) {
+                        is InputStep.Keys -> repository.send(hostId, paneId, null, step.keys)
+                        is InputStep.Text -> repository.send(hostId, paneId, step.text, listOf("enter"))
+                    }
+                }
+                delay(STEP_DELAY_MS)
+                reload()
+                chat.refresh()
+            } catch (e: KelpieException) {
+                errors.trySend(e.message ?: e.toString())
+            } finally {
+                answeringState.value = false
             }
         }
     }

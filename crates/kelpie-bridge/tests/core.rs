@@ -103,7 +103,9 @@ async fn start(setup: impl FnOnce(&FakeCore)) -> Env {
             event_buffer: 64,
             sessions: SessionPolicy::default().with_timing(timing),
             uploads: Default::default(),
-            transcripts: TranscriptPolicy::disabled().with_claude_dir(dir.path().join("claude")),
+            transcripts: TranscriptPolicy::disabled()
+                .with_claude_dir(dir.path().join("claude"))
+                .with_pi_dir(dir.path().join("pi")),
             terminal: Default::default(),
             revoked_file: None,
             push: Default::default(),
@@ -446,7 +448,7 @@ async fn sessions_start_agents_in_the_apps_spaces() {
 }
 
 #[tokio::test]
-async fn claude_transcripts_are_found_by_the_foreground_process() {
+async fn transcripts_are_found_by_the_foreground_process() {
     let env = start(|core| {
         core.set_doc("herdr-app", layout());
         core.add_terminal(FakeTerminal {
@@ -455,6 +457,12 @@ async fn claude_transcripts_are_found_by_the_foreground_process() {
             ..FakeTerminal::agent("t1", "sp1", "tb1", "claude-code", "idle")
         });
         core.add_terminal(FakeTerminal::agent("t2", "sp1", "tb1", "opencode", "idle"));
+        // pi, here played by this test: its session is the file it wrote since it started.
+        core.add_terminal(FakeTerminal {
+            cwd: "/work/api".into(),
+            foreground_pid: Some(i64::from(std::process::id())),
+            ..FakeTerminal::agent("t3", "sp1", "tb1", "pi", "idle")
+        });
     })
     .await;
     let project = env.claude_dir().join("projects").join("-work-api");
@@ -479,7 +487,24 @@ async fn claude_transcripts_are_found_by_the_foreground_process() {
         (transcript.agent.as_str(), transcript.items.len()),
         ("claude", 1)
     );
-    // opencode's session is only known through herdr's integrations.
+    let pi = env.dir.path().join("pi/sessions/--work-api--");
+    fs::create_dir_all(&pi).unwrap();
+    let message = json!({"type": "message", "id": "u1", "parentId": null,
+        "message": {"role": "user", "content": [{"type": "text", "text": "hello pi"}]}});
+    fs::write(
+        pi.join("2026-12-06T10-00-00-000Z_abc.jsonl"),
+        format!(
+            "{}\n{message}\n",
+            json!({"type": "session", "id": "abc", "cwd": "/work/api"})
+        ),
+    )
+    .unwrap();
+    let transcript = env.client.transcript("t3", None, None).await.unwrap();
+    assert_eq!(
+        (transcript.agent.as_str(), transcript.items.len()),
+        ("pi", 1)
+    );
+    // opencode's database is not configured in this bridge.
     assert_eq!(
         problem(env.client.transcript("t2", None, None).await.unwrap_err()).0,
         404

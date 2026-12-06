@@ -52,6 +52,20 @@
     <string name="host_connected_pq">Connected · post-quantum</string>
     <string name="host_connected_classic">Connected · classic key exchange</string>
     <!-- %1$s: the program the bridge gets agents from, "herdr" or "herdr-core". -->
+    <plurals name="question_title">
+        <item quantity="one">A question for you</item>
+        <item quantity="other">%1$d questions for you</item>
+    </plurals>
+    <string name="question_submit">Submit</string>
+    <string name="question_sending">Answering…</string>
+    <string name="question_any">choose any</string>
+    <string name="question_other">Something else</string>
+    <string name="question_other_hint">Your answer</string>
+    <string name="question_chat">Chat about this</string>
+    <string name="question_chat_hint">What would you like to talk over?</string>
+    <string name="question_back">Back to the questions</string>
+    <string name="chat_tool_question">Question</string>
+    <string name="chat_question_unanswered">not answered</string>
     <string name="host_connected_no_server">Connected · %1$s is not running</string>
     <string name="host_unauthorized">Waiting for this phone to be authorized</string>
     <plurals name="via_jumps">
@@ -161,6 +175,7 @@
     <string name="settings_about">About</string>
     <string name="settings_version">Kelpie %1$s</string>
     <string name="settings_license">Free software under the GNU AGPL v3.</string>
+    <string name="settings_fonts">Set in Inter and JetBrains Mono, under the SIL Open Font License.</string>
     <string name="settings_source">Source code</string>
 
     <string name="attach">Attach a file</string>

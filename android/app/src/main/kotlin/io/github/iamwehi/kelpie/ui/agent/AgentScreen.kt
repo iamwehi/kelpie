@@ -41,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -56,6 +55,7 @@ import io.github.iamwehi.kelpie.ui.theme.MetaStyle
 import io.github.iamwehi.kelpie.ui.title
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import io.github.iamwehi.kelpie.ui.theme.Mono
 
 /**
  * One agent: its conversation (or, when the host has no transcript for it or the user asks, its
@@ -80,6 +80,7 @@ fun AgentScreen(
     val scroll = rememberScrollState()
     val colors = LocalKelpieColors.current
     val chat by vm.chat.state.collectAsStateWithLifecycle()
+    val answering by vm.answering.collectAsStateWithLifecycle()
     // The conversation when there is one; the terminal as a fallback, or when asked for.
     var preferTerminal by rememberSaveable { mutableStateOf(false) }
     val showChat = chat.available && !preferTerminal
@@ -164,6 +165,8 @@ fun AgentScreen(
                     status = state.agent?.status,
                     screen = state.output,
                     onKey = { vm.send(null, listOf(it)) },
+                    answering = answering,
+                    onAnswer = vm::answer,
                     onBranch = vm::showBranch,
                     onShowTerminal = { preferTerminal = true },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -177,7 +180,7 @@ fun AgentScreen(
                 SelectionContainer(Modifier.verticalScroll(scroll).horizontalScroll(rememberScrollState())) {
                     Text(
                         state.output ?: stringResource(R.string.loading_output),
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = Mono,
                         style = MaterialTheme.typography.bodySmall,
                         softWrap = false,
                         modifier = Modifier.padding(14.dp),

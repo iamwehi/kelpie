@@ -41,7 +41,6 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -59,6 +58,7 @@ import io.github.iamwehi.kelpie.ui.hosts.connectionTone
 import io.github.iamwehi.kelpie.ui.theme.MetaStyle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import io.github.iamwehi.kelpie.ui.theme.Mono
 
 /** Shows this phone's key so the user can authorize it on the host, and the host's live state. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -138,7 +138,7 @@ fun PairingScreen(repository: HostsRepository, hostId: String, onDone: () -> Uni
                     SelectionContainer {
                         Text(
                             publicKey,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = Mono,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(14.dp),
                         )

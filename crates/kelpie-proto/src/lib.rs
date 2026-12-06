@@ -384,7 +384,10 @@ pub enum TranscriptItem {
         name: String,
         /// One line saying what the call does (a command, a file path); may be empty.
         summary: String,
-        /// The whole input as pretty-printed JSON, cut at [`MAX_TRANSCRIPT_TOOL_TEXT`].
+        /// The whole input as pretty-printed JSON, cut at [`MAX_TRANSCRIPT_TOOL_TEXT`]. Questions
+        /// an agent asks (Claude Code's `AskUserQuestion`) are cut at
+        /// [`MAX_TRANSCRIPT_QUESTION_TEXT`] instead, with long option previews shortened, so that
+        /// the app can show them as a form.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input: Option<String>,
     },
@@ -405,6 +408,8 @@ pub enum TranscriptItem {
 pub const MAX_TRANSCRIPT_ITEMS: usize = 300;
 /// Largest tool input or result text in a [`TranscriptItem`], in bytes.
 pub const MAX_TRANSCRIPT_TOOL_TEXT: usize = 4 * 1024;
+/// Largest input of a question tool call (see [`TranscriptItem::ToolCall`]), in bytes.
+pub const MAX_TRANSCRIPT_QUESTION_TEXT: usize = 16 * 1024;
 /// Largest user or assistant text in a [`TranscriptItem`], in bytes.
 pub const MAX_TRANSCRIPT_TEXT: usize = 64 * 1024;
 
