@@ -74,23 +74,28 @@ backend = "auto"    # "herdr", "herdr-core", or "auto": herdr-core when it is in
 
 With herdr-core, the app shows every terminal whose program reports a status, under the desktop
 app's space and tab names; sessions started from the phone open as new spaces or tabs there, and
-the live terminal is `hc attach`. Only Claude Code's conversations can be shown as messages there
-(the others need herdr's integrations); the rest show the terminal. `kelpie-bridge doctor` says
-which one the bridge uses and whether it answers.
+the live terminal is `hc attach`. `kelpie-bridge doctor` says which one the bridge uses and
+whether it answers.
 
 ### Sessions, files, transcripts, notifications
 
 The app's "+" starts a new agent session on a host: a new herdr workspace (or a tab in an existing
 one; on herdr-core a space or tab in the desktop app) in a directory you pick, with an optional
-first message. "Close session" in an agent's menu
-stops it and closes its pane (and its tab or workspace, if nothing else is open there). To turn
-starting sessions off or limit the agents, edit the bridge's `config.toml`:
+first message. It offers only the agents installed on the host: those the user's shell finds
+(checked again after a minute). "Terminal" opens a plain shell there instead, straight into the
+live terminal; it is listed with the agents until it ends. "Close session" in an agent's menu
+stops it and closes its pane (and its tab or workspace, if nothing else is open there); shells
+started from the app close the same way, other shells cannot be closed from the phone. To turn
+starting sessions off or limit what can be started, edit the bridge's `config.toml`:
 
 ```toml
 [sessions]
 enabled = true
-agents = ["claude", "codex"]    # default: every agent the backend can start
+agents = ["claude", "codex", "shell"]   # default: every agent the backend can start, and a shell
 ```
+
+On herdr the bridge keeps the shells it started in `shells.json` next to its `config.toml`, so
+they stay listed after a restart; on herdr-core they carry a `kelpie.session` label instead.
 
 The paperclip next to the reply field sends an image or file to the host and puts its path there
 into your reply, for the agent to read. Files travel in 1 MiB chunks, resuming where they stopped
@@ -106,9 +111,13 @@ max_mb = 25
 For Claude Code, Codex, pi, opencode and Hermes the app shows the conversation as messages
 instead of terminal text: the bridge reads the record each agent keeps of it
 (`~/.claude/projects`, `~/.codex/sessions`, `~/.pi/agent/sessions`, opencode's and Hermes'
-databases). Codex, pi, opencode and Hermes need herdr's
-integration for the agent installed (`herdr integration`), which tells herdr the session. Where a
-pi conversation was branched, a switcher shows the other branches. Other agents, and anything the
+databases). herdr's integration for the agent (`herdr integration`) tells the bridge which
+conversation a pane holds; without it (and on herdr-core), the bridge finds it from the agent's
+process: the session file it has open, or the newest one of its directory written since it
+started (for opencode, the session whose title it shows). Hermes needs herdr's integration. Where
+a pi conversation was branched, a switcher shows the other branches. When Claude Code asks
+questions (its multiple-choice picker), they show as a form: pick the answers and submit, or
+"Chat about this" to talk them over instead. Other agents, and anything the
 bridge cannot read, show the terminal as before, and a button in the agent's screen switches
 between the two. To keep the bridge from reading transcripts:
 

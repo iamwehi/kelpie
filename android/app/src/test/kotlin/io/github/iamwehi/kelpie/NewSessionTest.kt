@@ -6,12 +6,13 @@ import io.github.iamwehi.kelpie.ui.session.NewSessionState
 import io.github.iamwehi.kelpie.ui.session.OptionsState
 import io.github.iamwehi.kelpie.ui.session.abbreviate
 import io.github.iamwehi.kelpie.ui.session.orderAgents
+import io.github.iamwehi.kelpie.ui.session.splitShell
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class NewSessionTest {
     private fun running(host: String, agent: String?) =
-        AgentRecord(host, host, "w1:p1", agent, AgentState.IDLE, 0u, "ws", "tab", null)
+        AgentRecord(host, host, "w1:p1", agent, AgentState.IDLE, 0u, "ws", "w1", "tab", null)
 
     @Test
     fun agentsInUseOnTheHostComeFirst() {
@@ -71,5 +72,12 @@ class NewSessionTest {
     fun emptyHomeLeavesThePathUnchanged() {
         assertEquals("/Users/ann", abbreviate("/Users/ann", ""))
         assertEquals("~", abbreviate("/Users/ann", "/Users/ann"))
+    }
+
+    @Test
+    fun aShellIsOfferedApartFromTheAgents() {
+        assertEquals(listOf("claude", "codex") to true, splitShell(listOf("claude", "shell", "codex")))
+        // Older bridges offer no shell.
+        assertEquals(listOf("claude") to false, splitShell(listOf("claude")))
     }
 }

@@ -14,6 +14,7 @@ pub mod revocation;
 mod server;
 pub mod sessions;
 mod sessions_core;
+mod shells;
 mod state;
 mod sync;
 mod sync_core;

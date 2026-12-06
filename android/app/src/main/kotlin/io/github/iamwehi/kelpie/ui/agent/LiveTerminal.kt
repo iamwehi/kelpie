@@ -61,7 +61,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -77,6 +76,7 @@ import io.github.iamwehi.kelpie.core.TerminalCellRecord
 import io.github.iamwehi.kelpie.core.TerminalKey
 import kotlinx.coroutines.launch
 import kotlin.math.floor
+import io.github.iamwehi.kelpie.ui.theme.Mono
 
 // Cell style bits (kelpie-core `TerminalCellRecord.flags`).
 private const val BOLD = 1 shl 0
@@ -105,7 +105,7 @@ fun LiveTerminal(
 ) {
     val measurer = rememberTextMeasurer(cacheSize = 1024)
     val density = LocalDensity.current
-    val base = remember(fontSize) { TextStyle(fontFamily = FontFamily.Monospace, fontSize = fontSize.sp) }
+    val base = remember(fontSize) { TextStyle(fontFamily = Mono, fontSize = fontSize.sp) }
     val cell = remember(base, density) { measurer.measure("M", base).size }
     val cellWidth = cell.width.toFloat().coerceAtLeast(1f)
     val cellHeight = cell.height.toFloat().coerceAtLeast(1f)
@@ -586,7 +586,7 @@ private fun BarKey(label: String, latched: Boolean = false, onClick: () -> Unit)
     ) {
         Text(
             label,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = Mono,
             style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
         )

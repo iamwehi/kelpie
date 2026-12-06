@@ -17,10 +17,13 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.iamwehi.kelpie.R
 import io.github.iamwehi.kelpie.data.ThemeMode
 
 /**
@@ -158,20 +161,58 @@ private val KelpieShapes = Shapes(
     extraLarge = RoundedCornerShape(30.dp),
 )
 
+private val Weights = listOf(
+    FontWeight.Normal,
+    FontWeight.Medium,
+    FontWeight.SemiBold,
+    FontWeight.Bold,
+    FontWeight.ExtraBold,
+    FontWeight.Black,
+)
+
+/** A variable font (bundled, SIL OFL; licenses in assets/licenses) at each of [Weights]. */
+private fun variable(font: Int, vararg axes: FontVariation.Setting) = FontFamily(
+    Weights.map { weight ->
+        Font(font, weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight), *axes))
+    },
+)
+
+/** Inter for text; its optical size axis draws large type tighter. */
+private val Inter = variable(R.font.inter, FontVariation.Setting("opsz", 14f))
+private val InterDisplay = variable(R.font.inter, FontVariation.Setting("opsz", 32f))
+
+/** JetBrains Mono: terminals, code, and machine-flavored details. */
+val Mono = variable(R.font.jetbrains_mono)
+
+private fun TextStyle.inter(weight: FontWeight, spacing: Double, display: Boolean = false) = copy(
+    fontFamily = if (display) InterDisplay else Inter,
+    fontWeight = weight,
+    letterSpacing = spacing.sp,
+)
+
+/** Material's type scale in Inter, tracked for Inter rather than Roboto. */
 private val KelpieTypography = Typography().run {
     copy(
-        displaySmall = displaySmall.copy(fontWeight = FontWeight.Black, letterSpacing = (-0.5).sp),
-        headlineLarge = headlineLarge.copy(fontWeight = FontWeight.Black, letterSpacing = (-0.5).sp),
-        headlineMedium = headlineMedium.copy(fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.25).sp),
-        headlineSmall = headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
-        titleLarge = titleLarge.copy(fontWeight = FontWeight.Bold),
-        titleMedium = titleMedium.copy(fontWeight = FontWeight.SemiBold),
-        labelLarge = labelLarge.copy(fontWeight = FontWeight.SemiBold),
+        displayLarge = displayLarge.inter(FontWeight.ExtraBold, -1.5, display = true),
+        displayMedium = displayMedium.inter(FontWeight.ExtraBold, -1.0, display = true),
+        displaySmall = displaySmall.inter(FontWeight.ExtraBold, -0.75, display = true),
+        headlineLarge = headlineLarge.inter(FontWeight.ExtraBold, -0.75, display = true),
+        headlineMedium = headlineMedium.inter(FontWeight.Bold, -0.5, display = true),
+        headlineSmall = headlineSmall.inter(FontWeight.Bold, -0.4, display = true),
+        titleLarge = titleLarge.inter(FontWeight.Bold, -0.3, display = true),
+        titleMedium = titleMedium.inter(FontWeight.SemiBold, -0.1),
+        titleSmall = titleSmall.inter(FontWeight.SemiBold, 0.0),
+        bodyLarge = bodyLarge.inter(FontWeight.Normal, -0.1).copy(lineHeight = 24.sp),
+        bodyMedium = bodyMedium.inter(FontWeight.Normal, 0.0).copy(lineHeight = 21.sp),
+        bodySmall = bodySmall.inter(FontWeight.Normal, 0.1),
+        labelLarge = labelLarge.inter(FontWeight.SemiBold, 0.0),
+        labelMedium = labelMedium.inter(FontWeight.SemiBold, 0.2),
+        labelSmall = labelSmall.inter(FontWeight.Medium, 0.3),
     )
 }
 
 /** Small monospace text for places, addresses and other machine-flavored details. */
-val MetaStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp)
+val MetaStyle = TextStyle(fontFamily = Mono, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.sp)
 
 /**
  * Material 3 with the wallpaper's dynamic color on Android 12+, and Kelpie's own palette (the

@@ -320,6 +320,7 @@ fn agent_record(host_id: String, host_label: String, agent: Agent) -> AgentRecor
         status: agent.status.into(),
         status_since_ms: agent.status_since_ms,
         workspace: agent.workspace_name,
+        workspace_id: agent.workspace_id,
         tab: agent.tab_name,
         pane_name: agent.pane_name,
     }
@@ -446,6 +447,8 @@ pub struct AgentRecord {
     pub status_since_ms: u64,
     /// herdr workspace name.
     pub workspace: String,
+    /// herdr workspace id: names can repeat, ids do not (on one host).
+    pub workspace_id: String,
     /// herdr tab name.
     pub tab: String,
     /// Pane name, if set.

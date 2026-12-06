@@ -1,6 +1,7 @@
 package io.github.iamwehi.kelpie
 
 import io.github.iamwehi.kelpie.ui.agent.StreamSource
+import io.github.iamwehi.kelpie.ui.agent.sizeOf
 import io.github.iamwehi.kelpie.ui.agent.withPath
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -33,5 +34,16 @@ class AttachmentsTest {
         assertArrayEquals(ByteArray(0), source.read(4u))
         source.onProgress(10u)
         assertEquals(10L, sent)
+    }
+
+    @Test
+    fun theFilesOwnSizeWinsOverTheIndex() {
+        // The index lags behind a file that grew.
+        assertEquals(23_934L, sizeOf(actual = 23_934, indexed = 5_575))
+        // A pipe has no size of its own: the provider's word, else unknown.
+        assertEquals(5_575L, sizeOf(actual = -1, indexed = 5_575))
+        assertEquals(5_575L, sizeOf(actual = null, indexed = 5_575))
+        assertEquals(null, sizeOf(actual = -1, indexed = null))
+        assertEquals(0L, sizeOf(actual = 0, indexed = 12))
     }
 }

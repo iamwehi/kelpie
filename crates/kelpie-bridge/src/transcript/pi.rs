@@ -23,8 +23,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    AgentPane, Located, Page, TranscriptError, clip, content_text, file_inside, reported_id,
-    reported_path, tool_call,
+    AgentPane, Located, Page, TranscriptError, clip, content_text, file_inside, first_line,
+    newest_written, process::Process, reported_id, reported_path, tool_call,
 };
 
 /// `$PI_CODING_AGENT_DIR`, else `~/.pi/agent`.
@@ -37,12 +37,20 @@ pub(super) fn default_dir() -> Option<PathBuf> {
 
 /// Finds the session file of the pi in `pane`: herdr's pi integration reports its path (or, in
 /// other versions, its id, which ends the file's name).
-pub(super) fn locate(dir: &Path, pane: &AgentPane) -> Result<Located, TranscriptError> {
+pub(super) fn locate(
+    dir: &Path,
+    pane: &AgentPane,
+    process: &Process,
+) -> Result<Located, TranscriptError> {
     let sessions = dir.join("sessions");
     if let Some(path) = reported_path(pane) {
         return file_inside(&sessions, path).ok_or(TranscriptError::NotFound);
     }
-    let id = reported_id(pane).ok_or(TranscriptError::NotFound)?;
+    let Some(id) = reported_id(pane) else {
+        return by_process(&sessions, pane, process)
+            .and_then(|file| file_inside(&sessions, &file))
+            .ok_or(TranscriptError::NotFound);
+    };
     let suffix = format!("_{id}.jsonl");
     fs::read_dir(&sessions)
         .into_iter()
@@ -53,6 +61,39 @@ pub(super) fn locate(dir: &Path, pane: &AgentPane) -> Result<Located, Transcript
         .find(|file| file.file_name().to_string_lossy().ends_with(&suffix))
         .and_then(|file| file_inside(&sessions, &file.path()))
         .ok_or(TranscriptError::NotFound)
+}
+
+/// The session file pi holds open, else the newest one of its directory written since it
+/// started.
+fn by_process(sessions: &Path, pane: &AgentPane, process: &Process) -> Option<PathBuf> {
+    let root = fs::canonicalize(sessions).ok()?;
+    if let Some(open) = process
+        .open_inside(&root)
+        .find(|file| file.extension().is_some_and(|e| e == "jsonl"))
+    {
+        return Some(open.to_owned());
+    }
+    pane.directories().find_map(|cwd| {
+        let files = fs::read_dir(sessions.join(project_dir(cwd))).ok()?;
+        newest_written(
+            files
+                .flatten()
+                .map(|file| file.path())
+                .filter(|file| file.extension().is_some_and(|e| e == "jsonl")),
+            process,
+        )
+        // The directory's name loses characters; the header has it whole.
+        .filter(|file| first_line(file).is_some_and(|head| head["cwd"] == cwd))
+    })
+}
+
+/// pi's directory for the sessions started in `cwd`: `/work/api` is `--work-api--`.
+fn project_dir(cwd: &str) -> String {
+    let path = cwd
+        .strip_prefix(['/', '\\'])
+        .unwrap_or(cwd)
+        .replace(['/', '\\', ':'], "-");
+    format!("--{path}--")
 }
 
 #[derive(Deserialize)]
@@ -308,6 +349,11 @@ mod tests {
 
     use super::*;
 
+    /// As herdr reports sessions: no process to look at.
+    fn locate(dir: &Path, pane: &AgentPane) -> Result<Located, TranscriptError> {
+        super::locate(dir, pane, &Process::default())
+    }
+
     struct Session {
         _dir: tempfile::TempDir,
         located: Located,
@@ -550,5 +596,47 @@ mod tests {
         let outside = home.path().join("x.jsonl");
         fs::write(&outside, "").unwrap();
         assert!(locate(home.path(), &pane("path", outside.to_str().unwrap())).is_err());
+    }
+
+    #[test]
+    fn without_a_reported_session_the_process_finds_the_file() {
+        use std::time::{Duration, SystemTime};
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("sessions").join(project_dir("/work/api"));
+        fs::create_dir_all(&project).unwrap();
+        let write = |name: &str, cwd: &str, age: u64| {
+            let path = project.join(format!("2026-12-05T10-00-00-000Z_{name}.jsonl"));
+            let head = json!({"type": "session", "id": name, "cwd": cwd});
+            fs::write(&path, format!("{head}\n")).unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(age))
+                .unwrap();
+            path
+        };
+        write("old", "/work/api", 3_600);
+        let mine = write("mine", "/work/api", 30);
+        let pane = AgentPane {
+            pane_id: "t1".into(),
+            agent: Some("pi".into()),
+            foreground_cwd: Some("/work/api".into()),
+            ..AgentPane::default()
+        };
+        let process = Process {
+            started: Some(SystemTime::now() - Duration::from_secs(600)),
+            open: vec![],
+        };
+        let found = super::locate(home.path(), &pane, &process).unwrap();
+        assert_eq!(found.session, "2026-12-05T10-00-00-000Z_mine");
+        assert_eq!(found.path, fs::canonicalize(&mine).unwrap());
+        // `/work-api` shares the directory name; its header tells them apart.
+        let other = AgentPane {
+            foreground_cwd: Some("/work-api".into()),
+            ..pane.clone()
+        };
+        assert!(super::locate(home.path(), &other, &process).is_err());
+        assert_eq!(
+            project_dir("/Users/ann/projects/kao"),
+            "--Users-ann-projects-kao--"
+        );
     }
 }

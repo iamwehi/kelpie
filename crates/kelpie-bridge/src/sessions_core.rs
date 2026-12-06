@@ -5,11 +5,15 @@
 //! labels shows up there"). It runs the agent the way the app's own launcher does: through the
 //! user's login shell, which stays when the agent ends. Closing ends the terminal's program; the
 //! app then closes its pane, and its tab or space when nothing else is there.
+//!
+//! A plain shell ([`SHELL`]) is the user's login shell in such a terminal, with a
+//! [`SESSION_LABEL`] that lists it among the agents and lets the app close it.
 
 use std::{collections::BTreeMap, time::Duration};
 
+use futures_util::future::join_all;
 use kelpie_herdr::hc::{self, LAYOUT_DOC, Notification, RunParams, SubscribeParams, Terminal};
-use kelpie_proto::{SessionOptions, SessionStarted, WorkspaceRef};
+use kelpie_proto::{SHELL, SessionOptions, SessionStarted, WorkspaceRef};
 use rand::RngExt;
 use tokio::time::Instant;
 
@@ -36,7 +40,15 @@ pub(crate) const CORE_AGENTS: &[(&str, &[&str])] = &[
 ];
 
 /// How long the installation check may take (a login shell reads the user's profile).
-const CHECK_WITHIN: Duration = Duration::from_secs(15);
+pub(crate) const CHECK_WITHIN: Duration = Duration::from_secs(15);
+
+/// Label of the terminals of plain shells started from the app; its value is [`SHELL`].
+pub(crate) const SESSION_LABEL: &str = "kelpie.session";
+
+/// Whether `terminal` is a plain shell started from the app.
+pub(crate) fn is_shell(terminal: &Terminal) -> bool {
+    terminal.labels.get(SESSION_LABEL).map(String::as_str) == Some(SHELL)
+}
 
 fn command_of(agent: &str) -> Option<&'static [&'static str]> {
     CORE_AGENTS
@@ -46,7 +58,7 @@ fn command_of(agent: &str) -> Option<&'static [&'static str]> {
 }
 
 /// Shells that understand `-c '"$@"; exec "$0" -i' shell cmd...`.
-fn is_posix_shell(shell: &str) -> bool {
+pub(crate) fn is_posix_shell(shell: &str) -> bool {
     let name = std::path::Path::new(shell)
         .file_name()
         .and_then(|n| n.to_str())
@@ -54,7 +66,7 @@ fn is_posix_shell(shell: &str) -> bool {
     matches!(name, "sh" | "bash" | "zsh" | "dash" | "ksh")
 }
 
-fn user_shell() -> String {
+pub(crate) fn user_shell() -> String {
     std::env::var("SHELL")
         .ok()
         .filter(|s| s.starts_with('/'))
@@ -69,7 +81,7 @@ fn user_shell() -> String {
 
 /// Shell flags: on macOS a login shell, like Terminal and the desktop app; elsewhere an
 /// interactive one.
-fn shell_flags() -> (&'static str, &'static str) {
+pub(crate) fn shell_flags() -> (&'static str, &'static str) {
     if cfg!(target_os = "macos") {
         ("-lic", "-li")
     } else {
@@ -107,6 +119,36 @@ pub(crate) fn install_check(shell: &str, program: &str) -> Vec<String> {
         shell.to_owned(),
         program.to_owned(),
     ]
+}
+
+/// The user's shell on its own: a login shell on macOS (as Terminal opens), else interactive.
+fn shell_alone(shell: &str) -> Vec<String> {
+    if cfg!(target_os = "macos") {
+        vec![shell.to_owned(), "-l".to_owned()]
+    } else {
+        vec![shell.to_owned()]
+    }
+}
+
+/// Of `agents`, those whose command the user's shell finds; `None` when no check could run.
+/// An agent whose check did not answer (too slow) is kept: better offered than hidden.
+pub(crate) async fn installed(core: &hc::Client, agents: &[String]) -> Option<Vec<String>> {
+    let shell = user_shell();
+    let checks = agents.iter().filter_map(|agent| {
+        let argv = install_check(&shell, command_of(agent)?[0]);
+        Some(async move { (agent, core.exec(&argv, CHECK_WITHIN).await) })
+    });
+    let results = join_all(checks).await;
+    if !results.is_empty() && results.iter().all(|(_, r)| r.is_err()) {
+        return None;
+    }
+    Some(
+        results
+            .into_iter()
+            .filter(|(_, result)| !matches!(result, Ok(Some(code)) if *code != 0))
+            .map(|(agent, _)| agent.clone())
+            .collect(),
+    )
 }
 
 fn new_id(prefix: &str) -> String {
@@ -171,16 +213,7 @@ pub(crate) async fn start(
     ready_within: Duration,
 ) -> Result<SessionStarted, SessionError> {
     let command = command_of(agent).ok_or_else(|| SessionError::AgentNotAllowed(agent.into()))?;
-    let space = match workspace_id {
-        Some(id) => {
-            let layout = Layout::parse(&core.doc_get(LAYOUT_DOC).await?.value);
-            if !layout.has_space(id) {
-                return Err(SessionError::NoWorkspace);
-            }
-            id.to_owned()
-        }
-        None => new_id("sp"),
-    };
+    let space = space_for(core, workspace_id).await?;
     let shell = user_shell();
     let installed = core
         .exec(&install_check(&shell, command[0]), CHECK_WITHIN)
@@ -218,6 +251,51 @@ pub(crate) async fn start(
         workspace_id: space,
         ready,
         prompted,
+    })
+}
+
+/// `workspace_id` when the app has that space, else a new space's id.
+async fn space_for(core: &hc::Client, workspace_id: Option<&str>) -> Result<String, SessionError> {
+    match workspace_id {
+        Some(id) => {
+            let layout = Layout::parse(&core.doc_get(LAYOUT_DOC).await?.value);
+            if !layout.has_space(id) {
+                return Err(SessionError::NoWorkspace);
+            }
+            Ok(id.to_owned())
+        }
+        None => Ok(new_id("sp")),
+    }
+}
+
+/// Starts the user's shell in a new tab (of `workspace_id`, or of a new space).
+pub(crate) async fn start_shell(
+    core: &hc::Client,
+    cwd: &str,
+    workspace_id: Option<&str>,
+) -> Result<SessionStarted, SessionError> {
+    let space = space_for(core, workspace_id).await?;
+    let labels = BTreeMap::from([
+        (hc::SPACE_LABEL.to_owned(), space.clone()),
+        (hc::TAB_LABEL.to_owned(), new_id("tb")),
+        (SESSION_LABEL.to_owned(), SHELL.to_owned()),
+    ]);
+    let terminal = core
+        .run(&RunParams {
+            argv: shell_alone(&user_shell()),
+            cwd: Some(cwd.to_owned()),
+            labels,
+            keep: true,
+            no_parent: true,
+            no_notify: true,
+        })
+        .await?;
+    tracing::info!(pane = %terminal.address, "shell started");
+    Ok(SessionStarted {
+        pane_id: terminal.address,
+        workspace_id: space,
+        ready: true,
+        prompted: false,
     })
 }
 
@@ -270,14 +348,15 @@ async fn wait_ready(core: &hc::Client, terminal: Terminal, within: Duration) -> 
     }
 }
 
-/// Ends the agent in terminal `address`. Terminals without an agent (shells) are refused.
+/// Ends the agent in terminal `address`, or a shell started from the app. Other terminals
+/// without an agent (the user's own shells) are refused.
 pub(crate) async fn close(core: &hc::Client, address: &str) -> Result<Closed, SessionError> {
     let terminal = match core.get(address).await {
         Ok(terminal) => terminal,
         Err(e) if e.kind() == Some("not_found") => return Err(SessionError::NoPane),
         Err(e) => return Err(e.into()),
     };
-    if terminal.status.is_none() || !terminal.is_live() {
+    if !terminal.is_live() || (terminal.status.is_none() && !is_shell(&terminal)) {
         return Err(SessionError::NotAnAgent);
     }
     match core.kill(address).await {

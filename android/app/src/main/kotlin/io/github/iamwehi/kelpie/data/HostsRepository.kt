@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -43,6 +44,9 @@ class HostsRepository(
 
     /** Hosts as paired. */
     val hosts: StateFlow<List<HostRecord>> = store.hosts.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    /** The paired hosts have been read: until then [hosts] is empty without meaning none. */
+    val hostsLoaded: StateFlow<Boolean> = store.hosts.map { true }.stateIn(scope, SharingStarted.Eagerly, false)
 
     /** Hosts as paired, read from storage (no placeholder before the first read, unlike [hosts]). */
     val storedHosts: Flow<List<HostRecord>> = store.hosts

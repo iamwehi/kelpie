@@ -20,11 +20,11 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import io.github.iamwehi.kelpie.ui.theme.Mono
 
 /** A block of the Markdown agents write. Inline markup stays in the text, see [inlineMarkdown]. */
 sealed interface MdBlock {
@@ -202,7 +202,7 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     val blocks = remember(text) { parseMarkdown(text) }
-    val code = SpanStyle(fontFamily = FontFamily.Monospace, background = scheme.surfaceContainerHighest)
+    val code = SpanStyle(fontFamily = Mono, background = scheme.surfaceContainerHighest)
     val link = SpanStyle(color = scheme.primary, textDecoration = TextDecoration.Underline)
     @Composable
     fun inline(source: String) = remember(source, code, link) { inlineMarkdown(source, code, link) }
@@ -240,7 +240,7 @@ fun CodeBox(text: String, modifier: Modifier = Modifier, color: Color = Material
     Surface(color = color, shape = MaterialTheme.shapes.small, modifier = modifier.fillMaxWidth()) {
         Text(
             text,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = Mono,
             style = MaterialTheme.typography.bodySmall,
             softWrap = false,
             modifier = Modifier.horizontalScroll(rememberScrollState()).padding(10.dp),

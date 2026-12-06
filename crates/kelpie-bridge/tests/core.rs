@@ -103,7 +103,9 @@ async fn start(setup: impl FnOnce(&FakeCore)) -> Env {
             event_buffer: 64,
             sessions: SessionPolicy::default().with_timing(timing),
             uploads: Default::default(),
-            transcripts: TranscriptPolicy::disabled().with_claude_dir(dir.path().join("claude")),
+            transcripts: TranscriptPolicy::disabled()
+                .with_claude_dir(dir.path().join("claude"))
+                .with_pi_dir(dir.path().join("pi")),
             terminal: Default::default(),
             revoked_file: None,
             push: Default::default(),
@@ -353,8 +355,8 @@ async fn sessions_start_agents_in_the_apps_spaces() {
     let cwd = project.path().to_string_lossy().into_owned();
 
     let options = env.client.session_options().await.unwrap();
-    assert!(options.agents.iter().any(|a| a == "claude"));
-    assert!(!options.agents.iter().any(|a| a == "letta"));
+    // The agents installed (the app's shell finds them), and a plain shell.
+    assert_eq!(options.agents, ["claude", "codex", "shell"]);
     assert!(options.directories.contains(&"/work".to_owned()));
     let spaces: Vec<(&str, &str)> = options
         .workspaces
@@ -443,10 +445,43 @@ async fn sessions_start_agents_in_the_apps_spaces() {
         404
     );
     assert_eq!(env.core().calls("terminal.run").len(), 2);
+
+    // A plain shell: the user's shell alone, labelled so it lists and can be closed.
+    let started = env
+        .client
+        .start_session(&NewSession {
+            agent: "shell".into(),
+            cwd: cwd.clone(),
+            workspace_id: Some("sp2".into()),
+            prompt: None,
+        })
+        .await
+        .unwrap();
+    assert!(started.ready && !started.prompted);
+    assert_eq!(started.workspace_id, "sp2");
+    let run = &env.core().calls("terminal.run")[2];
+    assert_eq!(run["labels"]["kelpie.session"], json!("shell"));
+    assert_eq!(run["labels"]["herdr.space"], json!("sp2"));
+    assert!(run["argv"].as_array().unwrap().len() <= 2, "{run}");
+    for _ in 0..100 {
+        if env.agent(&started.pane_id).await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        env.agent(&started.pane_id).await.unwrap().agent.as_deref(),
+        Some("shell")
+    );
+    env.client.close(&started.pane_id).await.unwrap();
+    assert_eq!(
+        env.core().calls("terminal.kill").last().unwrap()["terminal"],
+        json!(started.pane_id)
+    );
 }
 
 #[tokio::test]
-async fn claude_transcripts_are_found_by_the_foreground_process() {
+async fn transcripts_are_found_by_the_foreground_process() {
     let env = start(|core| {
         core.set_doc("herdr-app", layout());
         core.add_terminal(FakeTerminal {
@@ -455,6 +490,12 @@ async fn claude_transcripts_are_found_by_the_foreground_process() {
             ..FakeTerminal::agent("t1", "sp1", "tb1", "claude-code", "idle")
         });
         core.add_terminal(FakeTerminal::agent("t2", "sp1", "tb1", "opencode", "idle"));
+        // pi, here played by this test: its session is the file it wrote since it started.
+        core.add_terminal(FakeTerminal {
+            cwd: "/work/api".into(),
+            foreground_pid: Some(i64::from(std::process::id())),
+            ..FakeTerminal::agent("t3", "sp1", "tb1", "pi", "idle")
+        });
     })
     .await;
     let project = env.claude_dir().join("projects").join("-work-api");
@@ -479,7 +520,24 @@ async fn claude_transcripts_are_found_by_the_foreground_process() {
         (transcript.agent.as_str(), transcript.items.len()),
         ("claude", 1)
     );
-    // opencode's session is only known through herdr's integrations.
+    let pi = env.dir.path().join("pi/sessions/--work-api--");
+    fs::create_dir_all(&pi).unwrap();
+    let message = json!({"type": "message", "id": "u1", "parentId": null,
+        "message": {"role": "user", "content": [{"type": "text", "text": "hello pi"}]}});
+    fs::write(
+        pi.join("2026-12-06T10-00-00-000Z_abc.jsonl"),
+        format!(
+            "{}\n{message}\n",
+            json!({"type": "session", "id": "abc", "cwd": "/work/api"})
+        ),
+    )
+    .unwrap();
+    let transcript = env.client.transcript("t3", None, None).await.unwrap();
+    assert_eq!(
+        (transcript.agent.as_str(), transcript.items.len()),
+        ("pi", 1)
+    );
+    // opencode's database is not configured in this bridge.
     assert_eq!(
         problem(env.client.transcript("t2", None, None).await.unwrap_err()).0,
         404

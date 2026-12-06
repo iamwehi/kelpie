@@ -13,7 +13,7 @@ class StatusTest {
     @Test
     fun titlePrefersPaneNameThenAgentThenPaneId() {
         fun record(agent: String?, paneName: String?) =
-            AgentRecord("h", "Host", "w1:p1", agent, AgentState.IDLE, 0u, "ws", "tab", paneName)
+            AgentRecord("h", "Host", "w1:p1", agent, AgentState.IDLE, 0u, "ws", "w1", "tab", paneName)
 
         assertEquals("pane", record("claude", "pane").title())
         assertEquals("claude", record("claude", null).title())

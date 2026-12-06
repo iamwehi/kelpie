@@ -16,11 +16,12 @@ use std::{
 use kelpie_herdr::hc::{
     self, LAYOUT_DOC, Notification, Status, SubscribeParams, Terminal, TerminalEvent,
 };
-use kelpie_proto::{AgentStatus, HerdrStatus, SERVER_HERDR_CORE};
+use kelpie_proto::{AgentStatus, HerdrStatus, SERVER_HERDR_CORE, SHELL};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    sessions_core,
     state::{Observed, PaneFacts, Store},
     sync::Backoff,
 };
@@ -380,6 +381,8 @@ impl Model {
                 .or(self.apps.get(address).map(String::as_str));
             agent_kind(app.unwrap_or("agent"))
         });
+        // A shell started from the app lists until it ends (as what runs in it, if an agent).
+        let agent = agent.or_else(|| sessions_core::is_shell(terminal).then(|| SHELL.to_owned()));
         let status = terminal
             .status
             .as_ref()
