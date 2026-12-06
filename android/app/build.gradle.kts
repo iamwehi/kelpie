@@ -27,7 +27,7 @@ val androidAbis = listOf("arm64-v8a", "x86_64")
 val minSdkLevel = 29
 
 /** Set by the release workflow from the git tag; the defaults keep local builds working. */
-val kelpieVersionName: String = providers.gradleProperty("kelpieVersionName").orNull ?: "0.1.1"
+val kelpieVersionName: String = providers.gradleProperty("kelpieVersionName").orNull ?: "0.2.0"
 val kelpieVersionCode: Int = providers.gradleProperty("kelpieVersionCode").orNull?.toIntOrNull() ?: 2
 
 // Release APKs are built unsigned and signed afterwards, with apksigner's hybrid post-quantum
