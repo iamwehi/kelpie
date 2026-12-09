@@ -1513,7 +1513,7 @@ dependencies = [
 
 [[package]]
 name = "kelpie-bridge"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -1553,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "kelpie-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "dirs",
@@ -1566,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "kelpie-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1590,7 +1590,7 @@ dependencies = [
 
 [[package]]
 name = "kelpie-herdr"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kelpie-herdr",
  "prettyplease",
@@ -1608,7 +1608,7 @@ dependencies = [
 
 [[package]]
 name = "kelpie-proto"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3477,7 +3477,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "uniffi",
 ]
