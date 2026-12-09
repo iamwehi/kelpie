@@ -131,13 +131,12 @@ jobs:
       - run: rustup toolchain install nightly-2026-12-01 --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: fuzz -> target
           shared-key: fuzz
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-fuzz@0.13.2
-      # cargo-fuzz has no --locked flag; fail here if fuzz/Cargo.lock is stale.
+      # cargo-fuzz has no --locked flag; fail here if Cargo.lock is stale.
       - working-directory: fuzz
         run: cargo fetch --locked
       # taiki-e's prebuilt cargo-fuzz is a musl binary, so it defaults to the

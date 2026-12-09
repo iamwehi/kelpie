@@ -41,6 +41,12 @@ allow = [
 [licenses.private]
 ignore = true
 
+# libFuzzer (LLVM's, under NCSA) is linked into the fuzz targets only, which CI runs and no
+# release ships; kelpie-fuzz is in the workspace so that it shares Cargo.lock.
+[[licenses.exceptions]]
+crate = "libfuzzer-sys"
+allow = ["NCSA"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

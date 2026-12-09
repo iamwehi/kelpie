@@ -1,5 +1,7 @@
 target/
-fuzz/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
 android/
 third_party/
 .git/

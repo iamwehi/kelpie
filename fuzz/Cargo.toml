@@ -5,11 +5,11 @@ edition = "2024"
 license = "AGPL-3.0-or-later"
 publish = false
 
+[lints]
+workspace = true
+
 [package.metadata]
 cargo-fuzz = true
-
-# Separate workspace: cargo-fuzz needs nightly and sanitizer flags.
-[workspace]
 
 [dependencies]
 kelpie-core = { path = "../crates/kelpie-core" }

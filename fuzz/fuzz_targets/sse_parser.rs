@@ -12,7 +12,11 @@ libfuzzer_sys::fuzz_target!(|input: (Vec<u8>, Vec<u8>)| {
     let mut rest = &data[..];
     for &cut in cuts.iter().chain(std::iter::once(&u8::MAX)) {
         let n = (usize::from(cut) % 17).min(rest.len());
-        let (chunk, tail) = if cut == u8::MAX { (rest, &[][..]) } else { rest.split_at(n) };
+        let (chunk, tail) = if cut == u8::MAX {
+            (rest, &[][..])
+        } else {
+            rest.split_at(n)
+        };
         rest = tail;
         match (&mut chunked, parser.feed(chunk)) {
             (Ok(events), Ok(more)) => events.extend(more),
