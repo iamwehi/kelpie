@@ -1,8 +1,11 @@
 package io.github.iamwehi.kelpie.ui.inbox
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +23,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SegmentedButton
@@ -29,18 +36,30 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +74,7 @@ import io.github.iamwehi.kelpie.core.AgentRecord
 import io.github.iamwehi.kelpie.core.AgentState
 import io.github.iamwehi.kelpie.core.ConnectionStatus
 import io.github.iamwehi.kelpie.core.HostRecord
+import io.github.iamwehi.kelpie.core.KelpieException
 import io.github.iamwehi.kelpie.data.HostsRepository
 import io.github.iamwehi.kelpie.data.InboxGrouping
 import io.github.iamwehi.kelpie.data.UiPreferences
@@ -71,13 +91,19 @@ import io.github.iamwehi.kelpie.ui.theme.LocalKelpieColors
 import io.github.iamwehi.kelpie.ui.theme.MetaStyle
 import io.github.iamwehi.kelpie.ui.title
 import io.github.iamwehi.kelpie.ui.tone
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** How far along a host's connection is, as the inbox tells it. */
@@ -104,11 +130,27 @@ data class InboxState(
     val hasHosts: Boolean = false,
     /** The paired hosts are known (read from storage). */
     val loaded: Boolean = false,
+    /** [keyOf] the agents picked (by holding one) to close together; empty: not picking. */
+    val picked: Set<String> = emptySet(),
+    /** The picked sessions are being closed. */
+    val closing: Boolean = false,
 ) {
+    val picking: Boolean get() = picked.isNotEmpty()
+
     /** Hosts not connected yet: their agents are still to come. */
     val connecting: List<HostFilter> get() = hosts.filter { it.link == HostLink.CONNECTING }
     val unreachable: List<HostFilter> get() = hosts.filter { it.link == HostLink.UNREACHABLE }
 }
+
+/** Identifies [agent] across hosts. */
+fun keyOf(agent: AgentRecord): String = "${agent.hostId}/${agent.paneId}"
+
+/** Of the [picked] keys, those of [agents] still shown: one that ended or was filtered away goes. */
+fun stillPicked(picked: Set<String>, agents: List<AgentRecord>): Set<String> =
+    if (picked.isEmpty()) picked else agents.map(::keyOf).filterTo(mutableSetOf()) { it in picked }
+
+/** How closing the picked sessions went: how many closed, and the first failure's reason. */
+data class Closed(val closed: Int, val failed: Int, val reason: String?)
 
 /** Agents of the selected host (all hosts when `hostId` is null), keeping the inbox order. */
 fun filterAgents(agents: List<AgentRecord>, hostId: String?): List<AgentRecord> =
@@ -191,6 +233,12 @@ private data class Selection(val host: String? = null, val workspace: String? = 
 class InboxViewModel(private val repository: HostsRepository, private val preferences: UiPreferences) : ViewModel() {
     private val selection = MutableStateFlow(Selection())
     private val refreshing = MutableStateFlow(false)
+    private val picked = MutableStateFlow<Set<String>>(emptySet())
+    private val closing = MutableStateFlow(false)
+    private val closedEvents = Channel<Closed>(Channel.BUFFERED)
+
+    /** Emitted when closing the picked sessions has finished. */
+    val closed = closedEvents.receiveAsFlow()
     private val links = repository.hostStates.runningFold(emptyMap<String, HostLink>()) { previous, states ->
         states.associate { it.id to linkOf(it.status, previous[it.id]) }
     }
@@ -200,15 +248,16 @@ class InboxViewModel(private val repository: HostsRepository, private val prefer
             Loaded(agents, hosts, hostLinks, loaded)
         },
         selection,
-        refreshing,
+        combine(refreshing, picked, closing) { r, p, c -> Triple(r, p, c) },
         preferences.inboxGrouping,
-    ) { (agents, hosts, hostLinks, loaded), chosen, isRefreshing, grouping ->
+    ) { (agents, hosts, hostLinks, loaded), chosen, (isRefreshing, pickedKeys, isClosing), grouping ->
         val host = chosen.host?.takeIf { id -> hosts.any { it.id == id } }
         val ofHost = filterAgents(agents, host)
         val workspaces = workspacesOf(ofHost)
         val workspace = chosen.workspace?.takeIf { key -> workspaces.any { it.key == key } }
+        val shown = filterAgents(ofHost, null, workspace)
         InboxState(
-            agents = filterAgents(ofHost, null, workspace),
+            agents = shown,
             hosts = hosts.map { HostFilter(it.id, it.label, hostLinks[it.id] ?: HostLink.CONNECTING) },
             selectedHost = host,
             workspaces = workspaces,
@@ -217,6 +266,8 @@ class InboxViewModel(private val repository: HostsRepository, private val prefer
             refreshing = isRefreshing,
             hasHosts = hosts.isNotEmpty(),
             loaded = loaded,
+            picked = stillPicked(pickedKeys, shown),
+            closing = isClosing,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InboxState())
 
@@ -227,6 +278,47 @@ class InboxViewModel(private val repository: HostsRepository, private val prefer
 
     fun selectWorkspace(key: String?) {
         selection.value = selection.value.copy(workspace = key)
+    }
+
+    /** Adds [agent] to the picked ones, or takes it out. */
+    fun togglePick(agent: AgentRecord) {
+        val key = keyOf(agent)
+        picked.update { current -> stillPicked(current, state.value.agents).let { if (key in it) it - key else it + key } }
+    }
+
+    fun pickAll() {
+        picked.value = state.value.agents.mapTo(mutableSetOf(), ::keyOf)
+    }
+
+    fun clearPicks() {
+        picked.value = emptySet()
+    }
+
+    /**
+     * Closes the picked sessions, all at once. Those that could not be closed stay picked; [closed]
+     * says how it went.
+     */
+    fun closePicked() {
+        if (closing.value) return
+        val current = state.value
+        val targets = current.agents.filter { keyOf(it) in current.picked }
+        if (targets.isEmpty()) return
+        closing.value = true
+        viewModelScope.launch {
+            val failures = targets.map { agent ->
+                async {
+                    try {
+                        repository.closeSession(agent.hostId, agent.paneId)
+                        null
+                    } catch (e: KelpieException) {
+                        agent to (e.message ?: e.toString())
+                    }
+                }
+            }.awaitAll().filterNotNull()
+            picked.value = failures.mapTo(mutableSetOf()) { keyOf(it.first) }
+            closing.value = false
+            closedEvents.send(Closed(targets.size - failures.size, failures.size, failures.firstOrNull()?.second))
+        }
     }
 
     fun setGrouping(grouping: InboxGrouping) {
@@ -256,6 +348,25 @@ fun InboxScreen(
     val vm = viewModel { InboxViewModel(repository, preferences) }
     val state by vm.state.collectAsStateWithLifecycle()
     val colors = LocalKelpieColors.current
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
+    var confirming by remember { mutableStateOf(false) }
+    BackHandler(enabled = state.picking) { vm.clearPicks() }
+    LaunchedEffect(vm) {
+        vm.closed.collect { result ->
+            snackbar.showSnackbar(
+                if (result.failed > 0) {
+                    resources.getQuantityString(R.plurals.sessions_close_failed, result.failed, result.failed, result.reason.orEmpty())
+                } else {
+                    resources.getQuantityString(R.plurals.sessions_closed, result.closed, result.closed)
+                },
+            )
+        }
+    }
+    fun closePicked() {
+        scope.launch { if (preferences.confirmClose.first()) confirming = true else vm.closePicked() }
+    }
     // Keeps "5 minutes ago" current.
     val now by produceState(System.currentTimeMillis()) {
         while (true) {
@@ -281,8 +392,38 @@ fun InboxScreen(
         groups.map { (section, agents) -> Triple(section.name, sectionNames.getValue(section), agents) }
     }
     Scaffold(
+        topBar = {
+            if (state.picking) {
+                TopAppBar(
+                    title = { Text(pluralStringResource(R.plurals.inbox_picked, state.picked.size, state.picked.size)) },
+                    navigationIcon = {
+                        IconButton(onClick = vm::clearPicks) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel))
+                        }
+                    },
+                    actions = {
+                        if (state.picked.size < state.agents.size) {
+                            TextButton(onClick = vm::pickAll, enabled = !state.closing) { Text(stringResource(R.string.select_all)) }
+                        }
+                        if (state.closing) {
+                            CircularProgressIndicator(Modifier.padding(horizontal = 12.dp).size(22.dp), strokeWidth = 2.5.dp)
+                        } else {
+                            IconButton(onClick = ::closePicked) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = stringResource(R.string.close_picked),
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                )
+            }
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
-            if (state.hasHosts) {
+            if (state.hasHosts && !state.picking) {
                 ExtendedFloatingActionButton(
                     onClick = { onNewSession(state.selectedHost) },
                     icon = { Icon(Icons.Filled.Add, contentDescription = null) },
@@ -365,7 +506,9 @@ fun InboxScreen(
                                 agent,
                                 now,
                                 selected = selected == agent.hostId to agent.paneId,
-                                onClick = { onOpen(agent) },
+                                picked = keyOf(agent) in state.picked,
+                                onClick = { if (state.picking) vm.togglePick(agent) else onOpen(agent) },
+                                onLongClick = { vm.togglePick(agent) },
                                 modifier = Modifier.animateItem(),
                             )
                         }
@@ -374,10 +517,36 @@ fun InboxScreen(
             }
         }
     }
+    if (confirming) {
+        ConfirmClose(
+            count = state.picked.size,
+            onConfirm = {
+                confirming = false
+                vm.closePicked()
+            },
+            onDismiss = { confirming = false },
+        )
+    }
 }
 
 @Composable
 private fun sectionName(section: InboxSection): String = stringResource(sectionLabel(section))
+
+/** Asks before closing [count] picked sessions. */
+@Composable
+private fun ConfirmClose(count: Int, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(pluralStringResource(R.plurals.close_sessions_title, count, count)) },
+        text = { Text(stringResource(R.string.close_sessions_text)) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(R.string.close_session), color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
 
 /** Filter chips in one line, centered when they fit and scrolling when they do not. */
 @Composable
@@ -559,40 +728,58 @@ private fun Summary(all: List<AgentRecord>, loading: Boolean) {
     }
 }
 
+/** An agent in the inbox: tap opens it (or, while picking, picks it); holding it picks it. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AgentCard(
     agent: AgentRecord,
     now: Long,
     selected: Boolean,
+    picked: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
     val tone = agent.status.tone()
     val color = tone.color()
     val urgent = tone == Tone.WARN || tone == Tone.BAD
+    val shape = MaterialTheme.shapes.large
     Surface(
-        onClick = onClick,
-        shape = MaterialTheme.shapes.large,
+        shape = shape,
         color = when {
+            picked -> scheme.secondaryContainer
             selected -> scheme.surfaceContainerHighest
             urgent -> color.copy(alpha = 0.12f).compositeOver(scheme.surfaceContainer)
             else -> scheme.surfaceContainer
         },
         border = when {
-            selected -> BorderStroke(2.dp, scheme.primary)
+            picked || selected -> BorderStroke(2.dp, scheme.primary)
             urgent -> BorderStroke(1.dp, color.copy(alpha = 0.45f))
             else -> null
         },
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+                onLongClickLabel = stringResource(R.string.pick_session),
+            ),
     ) {
         Row(
             Modifier.padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Box(Modifier.size(42.dp).background(color.copy(alpha = 0.14f), CircleShape), contentAlignment = Alignment.Center) {
-                StatusIndicator(tone)
+            if (picked) {
+                Box(Modifier.size(42.dp).background(scheme.primary, CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Check, contentDescription = null, tint = scheme.onPrimary)
+                }
+            } else {
+                Box(Modifier.size(42.dp).background(color.copy(alpha = 0.14f), CircleShape), contentAlignment = Alignment.Center) {
+                    StatusIndicator(tone)
+                }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(agent.title(), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

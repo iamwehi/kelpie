@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -114,8 +113,8 @@ fun QuestionCard(
                     onValueChange = { message = it },
                     placeholder = { Text(stringResource(R.string.question_chat_hint)) },
                     enabled = !answering,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { if (message.isNotBlank()) onAnswer(chatSteps(questions, message)) }),
+                    // Enter starts a new line; the button below sends.
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                     shape = MaterialTheme.shapes.medium,
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth(),

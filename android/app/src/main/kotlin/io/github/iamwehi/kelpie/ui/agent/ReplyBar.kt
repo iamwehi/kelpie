@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -51,7 +50,8 @@ import io.github.iamwehi.kelpie.ui.theme.LocalKelpieColors
 import io.github.iamwehi.kelpie.ui.theme.Mono
 
 /**
- * Quick keys and a reply field; a reply is sent followed by Enter. The paperclip sends an image or
+ * Quick keys and a reply field; the send button sends the reply followed by Enter (the
+ * keyboard's Enter key starts a new line in it). The paperclip sends an image or
  * file to the host and adds its path there to the reply.
  */
 @Composable
@@ -124,8 +124,8 @@ fun ReplyBar(vm: AgentViewModel, draft: String = "") {
                     value = reply,
                     onValueChange = { reply = it },
                     placeholder = { Text(stringResource(R.string.reply_hint)) },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { sendReply() }),
+                    // Enter starts a new line; the button sends.
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                     shape = MaterialTheme.shapes.extraLarge,
                     colors = TextFieldDefaults.colors(
                         focusedContainerColor = scheme.surfaceContainerHighest,
@@ -134,7 +134,7 @@ fun ReplyBar(vm: AgentViewModel, draft: String = "") {
                         unfocusedIndicatorColor = Color.Transparent,
                     ),
                     modifier = Modifier.weight(1f),
-                    maxLines = 4,
+                    maxLines = 6,
                 )
                 FilledIconButton(
                     onClick = ::sendReply,

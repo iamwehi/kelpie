@@ -9,7 +9,9 @@ import io.github.iamwehi.kelpie.ui.inbox.InboxSection
 import io.github.iamwehi.kelpie.ui.inbox.filterAgents
 import io.github.iamwehi.kelpie.ui.inbox.groupAgents
 import io.github.iamwehi.kelpie.ui.inbox.groupByWorkspace
+import io.github.iamwehi.kelpie.ui.inbox.keyOf
 import io.github.iamwehi.kelpie.ui.inbox.linkOf
+import io.github.iamwehi.kelpie.ui.inbox.stillPicked
 import io.github.iamwehi.kelpie.ui.inbox.workspacesOf
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -122,5 +124,18 @@ class InboxTest {
             listOf("y", "n", "enter", "esc", "ctrl+c", "up", "down"),
             QUICK_KEYS.flatMap { it.keys },
         )
+    }
+
+    @Test
+    fun pickedSessionsAreThoseStillShown() {
+        val a = agent("a", "p1", AgentState.IDLE)
+        val b = agent("b", "p1", AgentState.DONE)
+        // The same pane id on two hosts is two sessions.
+        assertEquals(setOf("a/p1", "b/p1"), setOf(keyOf(a), keyOf(b)))
+        val picked = setOf(keyOf(a), keyOf(b))
+        assertEquals(picked, stillPicked(picked, listOf(a, b)))
+        // One ended, or is filtered away: it is no longer picked.
+        assertEquals(setOf("b/p1"), stillPicked(picked, listOf(b)))
+        assertEquals(emptySet<String>(), stillPicked(emptySet(), listOf(a, b)))
     }
 }

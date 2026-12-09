@@ -50,7 +50,8 @@ async fn start(policy: SessionPolicy) -> Env {
             // What is installed where the tests run does not matter.
             sessions: policy
                 .with_timing(timing)
-                .with_installed(["claude", "codex"]),
+                .with_installed(["claude", "codex"])
+                .with_agent_settings(dir.path().join("home")),
             uploads: Default::default(),
             transcripts: Default::default(),
             terminal: Default::default(),
@@ -81,6 +82,8 @@ fn session(env: &Env, agent: &str) -> NewSession {
         cwd: env.project.path().to_string_lossy().into_owned(),
         workspace_id: None,
         prompt: None,
+        model: None,
+        profile: None,
     }
 }
 
@@ -110,6 +113,56 @@ async fn options_list_agents_directories_and_workspaces() {
     assert!(options.directories.contains(&options.home));
     assert_eq!(options.workspaces[0].workspace_id, "w1");
     assert_eq!(options.workspaces[0].label, "api");
+    // Both take a model; Claude Code's aliases are suggested.
+    assert_eq!(
+        options.models.keys().collect::<Vec<_>>(),
+        ["claude", "codex"]
+    );
+    assert_eq!(
+        options.models["claude"],
+        ["fable", "opus", "sonnet", "haiku"]
+    );
+}
+
+#[tokio::test]
+async fn an_agent_starts_with_the_model_asked_for() {
+    let env = start(SessionPolicy::default()).await;
+    let mut request = session(&env, "claude");
+    request.model = Some("sonnet".into());
+    env.client.start_session(&request).await.unwrap();
+    let start = &env.herdr.requests("agent.start")[0];
+    assert_eq!(start["args"], serde_json::json!(["--model", "sonnet"]));
+
+    // herdr types it into a shell: nothing that would need quoting there.
+    for bad in ["opus[1m]", "a; rm x", "-p"] {
+        request.model = Some(bad.into());
+        let (status, _) = problem(env.client.start_session(&request).await.unwrap_err());
+        assert_eq!(status, 422, "{bad}");
+    }
+    // Hermes, with one of its profiles; only those it has.
+    let hermes = env._dir.path().join("home/.hermes");
+    std::fs::create_dir_all(hermes.join("profiles/work")).unwrap();
+    env.herdr.install_agent("hermes", FakeAgent::Ready);
+    let mut request = session(&env, "hermes");
+    request.profile = Some("work".into());
+    request.model = Some("anthropic/claude-opus-5.5".into());
+    env.client.start_session(&request).await.unwrap();
+    let start = &env.herdr.requests("agent.start")[1];
+    assert_eq!(
+        start["args"],
+        serde_json::json!(["-p", "work", "--model", "anthropic/claude-opus-5.5"])
+    );
+    for (agent, profile) in [("hermes", "elsewhere"), ("claude", "work")] {
+        let mut request = session(&env, agent);
+        request.profile = Some(profile.into());
+        let (status, _) = problem(env.client.start_session(&request).await.unwrap_err());
+        assert_eq!(status, 422, "{agent} {profile}");
+    }
+
+    let mut shell = session(&env, "shell");
+    shell.model = Some("sonnet".into());
+    env.client.start_session(&shell).await.unwrap();
+    assert_eq!(env.herdr.requests("agent.start").len(), 2);
 }
 
 #[tokio::test]

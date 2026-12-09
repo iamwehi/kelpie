@@ -6,11 +6,16 @@
 //! Closing removes the agent's pane, and with it its tab or workspace when nothing else is there.
 //! On herdr-core the same happens in the desktop app's spaces and tabs (see [`crate::sessions_core`]).
 //!
+//! Agents that take a model on their command line can be started with another one than their
+//! default ([`crate::models`]); the options suggest models for each. Hermes can also be started
+//! with one of its profiles.
+//!
 //! A session can also be a plain shell ([`SHELL`]): the new pane's shell, left as it is. The app
 //! lists it (and can close it) like an agent until it ends. The form offers only the agents whose
 //! command the user's shell finds.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
@@ -29,6 +34,7 @@ use rand::RngExt;
 use crate::{
     backend::{Backend, BackendError},
     config::SessionsConfig,
+    models,
     sessions_core::{self, CHECK_WITHIN, CORE_AGENTS, is_posix_shell, shell_flags, user_shell},
     state::Store,
 };
@@ -50,6 +56,8 @@ pub struct SessionPolicy {
     found: Arc<Mutex<Option<Found>>>,
     /// Where the shells started on herdr are kept across restarts; `None`: in memory only.
     shells_file: Option<PathBuf>,
+    /// Where the agents' own settings (their models) are read.
+    settings: models::Settings,
 }
 
 /// Agents found installed, and when.
@@ -64,6 +72,7 @@ impl Default for SessionPolicy {
             installed: None,
             found: Arc::default(),
             shells_file: None,
+            settings: models::Settings::default(),
         }
     }
 }
@@ -95,6 +104,14 @@ impl SessionPolicy {
     pub fn with_shells_file(self, file: PathBuf) -> Self {
         Self {
             shells_file: Some(file),
+            ..self
+        }
+    }
+
+    /// The same policy, reading the agents' settings under `home` instead of the user's.
+    pub fn with_agent_settings(self, home: impl Into<PathBuf>) -> Self {
+        Self {
+            settings: models::Settings::under(home),
             ..self
         }
     }
@@ -235,6 +252,10 @@ pub(crate) enum SessionError {
     AgentNotAllowed(String),
     #[error("{0}")]
     BadDirectory(String),
+    #[error("{0}")]
+    BadModel(String),
+    #[error("{0}")]
+    BadProfile(String),
     #[error("the first prompt is limited to {MAX_INPUT_TEXT} bytes")]
     PromptTooLong,
     #[error("no such workspace")]
@@ -272,10 +293,66 @@ pub(crate) async fn options(
         return Err(SessionError::Disabled);
     }
     let agents = policy.installed(backend, policy.agents(backend)).await;
-    match backend {
+    let mut options = match backend {
         Backend::Herdr(herdr) => herdr_options(herdr, agents).await,
         Backend::Core(core) => sessions_core::options(core, agents).await,
+    }?;
+    let settings = policy.settings.clone();
+    let agents = options.agents.clone();
+    (options.models, options.profiles) = tokio::task::spawn_blocking(move || {
+        let models = agents
+            .iter()
+            .filter(|agent| models::flag(agent).is_some())
+            .map(|agent| (agent.clone(), settings.suggestions(agent)))
+            .collect();
+        let profiles = agents
+            .iter()
+            .map(|agent| (agent.clone(), settings.profiles(agent)))
+            .filter(|(_, profiles)| !profiles.is_empty())
+            .collect();
+        (models, profiles)
+    })
+    .await
+    .unwrap_or_default();
+    Ok(options)
+}
+
+/// The arguments that start `agent` with `profile` and `model`. On herdr they are typed into a
+/// shell, so the model's name must not need quoting there (a profile is one of those listed,
+/// whose names never do).
+async fn launch_args(
+    backend: &Backend,
+    policy: &SessionPolicy,
+    agent: &str,
+    profile: Option<&str>,
+    model: Option<&str>,
+) -> Result<Vec<String>, SessionError> {
+    let mut args = Vec::new();
+    if let Some(profile) = profile.filter(|p| !p.is_empty()) {
+        let settings = policy.settings.clone();
+        let owned = agent.to_owned();
+        let profiles = tokio::task::spawn_blocking(move || settings.profiles(&owned))
+            .await
+            .unwrap_or_default();
+        let flag = models::profile_flag(agent)
+            .filter(|_| profiles.iter().any(|p| p == profile))
+            .ok_or_else(|| {
+                SessionError::BadProfile(format!("{agent} has no profile {profile:?} on this host"))
+            })?;
+        args.extend([flag.to_owned(), profile.to_owned()]);
     }
+    let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
+        return Ok(args);
+    };
+    let flag = models::flag(agent)
+        .ok_or_else(|| SessionError::BadModel(format!("{agent} cannot be given a model")))?;
+    if !models::is_valid(model, matches!(backend, Backend::Core(_))) {
+        return Err(SessionError::BadModel(format!(
+            "{model:?} is not a model name this host can pass on"
+        )));
+    }
+    args.extend([flag.to_owned(), model.to_owned()]);
+    Ok(args)
 }
 
 async fn herdr_options(
@@ -312,6 +389,8 @@ async fn herdr_options(
         directories,
         home: home_text,
         workspaces,
+        models: BTreeMap::new(),
+        profiles: BTreeMap::new(),
     })
 }
 
@@ -337,6 +416,14 @@ pub(crate) async fn start(
     if prompt.as_ref().is_some_and(|p| p.len() > MAX_INPUT_TEXT) {
         return Err(SessionError::PromptTooLong);
     }
+    let args = launch_args(
+        backend,
+        policy,
+        &request.agent,
+        request.profile.as_deref(),
+        request.model.as_deref(),
+    )
+    .await?;
     let cwd = resolve_directory(&request.cwd, &home_dir())?;
     let cwd_text = cwd.to_string_lossy().into_owned();
     let herdr = match backend {
@@ -345,6 +432,7 @@ pub(crate) async fn start(
             let started = sessions_core::start(
                 core,
                 &request.agent,
+                &args,
                 &cwd_text,
                 request.workspace_id.as_deref(),
                 prompt.as_deref(),
@@ -361,10 +449,11 @@ pub(crate) async fn start(
     let created = create(herdr, &cwd, request.workspace_id.as_deref(), &request.agent).await?;
 
     let name = format!("{}-{:04x}", request.agent, rand::rng().random::<u16>());
-    let started = match launch::start(
+    let started = match launch::start_with_args(
         herdr,
         &name,
         &request.agent,
+        &args,
         &created.pane_id,
         policy.timing,
     )

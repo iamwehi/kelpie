@@ -1,4 +1,5 @@
-//! Hermes' conversations: the SQLite database `<hermes home>/state.db`.
+//! Hermes' conversations: the SQLite database `state.db` of a Hermes home (`~/.hermes`, and one per
+//! profile in `~/.hermes/profiles/<name>`).
 //!
 //! Its `messages` table holds one row per message in `id` order, in the shape of the chat
 //! completions API: `role` (`user`, `assistant`, `tool`, `system`), `content` (text),
@@ -6,8 +7,10 @@
 //! arguments a JSON string) and `tool_call_id` on tool rows. Rows are only added while a
 //! conversation goes on, so a read returns the rows after the last one seen.
 //!
-//! Written from Hermes' documentation of this schema, not against a database Hermes made: with
-//! another schema the query fails and the app shows the terminal.
+//! The conversation of a pane is the one herdr's Hermes integration reports, else the one most
+//! recently active since the agent started among those Hermes recorded for the pane's directory
+//! (`sessions.cwd`; a terminal session whose directory is not recorded yet comes after those), in
+//! the database the agent holds open or, without one, any profile's.
 
 use std::path::{Path, PathBuf};
 
@@ -18,8 +21,11 @@ use rusqlite::OptionalExtension;
 use serde_json::Value;
 
 use super::{
-    AgentPane, Located, Page, TranscriptError, clip, open_database, reported_id, tool_call,
+    AgentPane, Located, Page, TranscriptError, clip, is_session_id, open_database,
+    process::Process, reported_id, tool_call,
 };
+
+const DATABASE: &str = "state.db";
 
 /// `$HERMES_HOME`, else `~/.hermes`.
 pub(super) fn default_dir() -> Option<PathBuf> {
@@ -29,18 +35,112 @@ pub(super) fn default_dir() -> Option<PathBuf> {
         .or_else(|| dirs::home_dir().map(|home| home.join(".hermes")))
 }
 
-/// The session herdr's Hermes integration reports for `pane`, if the database has it.
-pub(super) fn locate(dir: &Path, pane: &AgentPane) -> Result<Located, TranscriptError> {
-    let id = reported_id(pane).ok_or(TranscriptError::NotFound)?;
-    let path = dir.join("state.db");
-    open_database(&path)?
-        .query_row("SELECT 1 FROM sessions WHERE id = ?1", [id], |_| Ok(()))
-        .optional()?
-        .ok_or(TranscriptError::NotFound)?;
-    Ok(Located {
-        session: id.to_owned(),
-        path,
-    })
+/// The databases of the Hermes home `dir` and of its profiles.
+fn databases(dir: &Path) -> Vec<PathBuf> {
+    let mut profiles: Vec<PathBuf> = std::fs::read_dir(dir.join("profiles"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .map(|entry| entry.path().join(DATABASE))
+        .collect();
+    profiles.sort();
+    std::iter::once(dir.join(DATABASE))
+        .chain(profiles)
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+/// The databases of `dir` the agent holds open (directly or through its `-wal`/`-shm` files).
+fn held(dir: &Path, process: &Process) -> Vec<PathBuf> {
+    let Ok(root) = std::fs::canonicalize(dir) else {
+        return Vec::new();
+    };
+    databases(dir)
+        .into_iter()
+        .filter(|db| {
+            let Ok(db) = std::fs::canonicalize(db) else {
+                return false;
+            };
+            let files = ["", "-wal", "-shm"].map(|suffix| {
+                let mut name = db.clone().into_os_string();
+                name.push(suffix);
+                PathBuf::from(name)
+            });
+            process
+                .open_inside(&root)
+                .any(|open| files.iter().any(|file| file == open))
+        })
+        .collect()
+}
+
+/// One row from the database at `path`; `None` when there is none or the database cannot be read
+/// (another profile's may still have it).
+fn query<T>(
+    path: &Path,
+    row: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>,
+) -> Option<T> {
+    let db = open_database(path).ok()?;
+    row(&db).optional().ok().flatten()
+}
+
+/// The conversation of the Hermes in `pane`.
+pub(super) fn locate(
+    dir: &Path,
+    pane: &AgentPane,
+    process: &Process,
+) -> Result<Located, TranscriptError> {
+    if let Some(id) = reported_id(pane) {
+        for path in databases(dir) {
+            let found = query(&path, |db| {
+                db.query_row("SELECT 1 FROM sessions WHERE id = ?1", [id], |_| Ok(()))
+            });
+            if found.is_some() {
+                return Ok(Located {
+                    session: id.to_owned(),
+                    path,
+                });
+            }
+        }
+        return Err(TranscriptError::NotFound);
+    }
+    let mut directories = pane.directories();
+    let (Some(first), second) = (directories.next(), directories.next()) else {
+        return Err(TranscriptError::NotFound);
+    };
+    let second = second.unwrap_or(first);
+    let since = process.started_ms() as f64 / 1000.0;
+    let candidates = match held(dir, process) {
+        held if held.is_empty() => databases(dir),
+        held => held,
+    };
+    // A directory match first, then the most recent activity.
+    let mut best: Option<((bool, f64), Located)> = None;
+    for path in candidates {
+        let found = query(&path, |db| {
+            db.query_row(
+                "SELECT id, cwd IS NOT NULL, coalesce(last_activity_at, started_at) AS active
+                 FROM sessions
+                 WHERE (cwd IN (?1, ?2) OR (cwd IS NULL AND source IN ('cli', 'tui')))
+                   AND active >= ?3
+                 ORDER BY cwd IS NOT NULL DESC, active DESC LIMIT 1",
+                rusqlite::params![first, second, since],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        (row.get(1)?, row.get::<_, f64>(2)?),
+                    ))
+                },
+            )
+        });
+        if let Some((session, rank)) = found.filter(|(id, _)| is_session_id(id))
+            && best.as_ref().is_none_or(|(top, _)| rank > *top)
+        {
+            best = Some((rank, Located { session, path }));
+        }
+    }
+    best.map(|(_, located)| located)
+        .ok_or(TranscriptError::NotFound)
 }
 
 /// Reads the messages after `position` (a row id), or the recent conversation.
@@ -149,11 +249,12 @@ mod tests {
     fn database(dir: &Path) -> Connection {
         let db = Connection::open(dir.join("state.db")).unwrap();
         db.execute_batch(
-            "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, started_at REAL NOT NULL);
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, started_at REAL NOT NULL,
+                 cwd TEXT, last_activity_at REAL);
              CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
                  role TEXT NOT NULL, content TEXT, tool_call_id TEXT, tool_calls TEXT,
                  tool_name TEXT, timestamp REAL NOT NULL);
-             INSERT INTO sessions VALUES ('s_1', 'cli', 1.0), ('s_2', 'cli', 2.0);",
+             INSERT INTO sessions (id, source, started_at) VALUES ('s_1', 'cli', 1.0), ('s_2', 'cli', 2.0);",
         )
         .unwrap();
         db
@@ -254,15 +355,106 @@ mod tests {
             }))
             .unwrap())
         };
-        assert_eq!(locate(dir.path(), &pane("s_1")).unwrap().session, "s_1");
+        let none = Process::default();
+        assert_eq!(
+            locate(dir.path(), &pane("s_1"), &none).unwrap().session,
+            "s_1"
+        );
         assert!(matches!(
-            locate(dir.path(), &pane("nope")),
+            locate(dir.path(), &pane("nope"), &none),
             Err(TranscriptError::NotFound)
         ));
         let empty = tempfile::tempdir().unwrap();
         assert!(matches!(
-            locate(empty.path(), &pane("s_1")),
+            locate(empty.path(), &pane("s_1"), &none),
             Err(TranscriptError::NotFound)
         ));
+
+        // A profile's session, reported by id.
+        let profile = dir.path().join("profiles/coder");
+        std::fs::create_dir_all(&profile).unwrap();
+        database(&profile)
+            .execute(
+                "INSERT INTO sessions (id, source, started_at) VALUES ('p_1', 'cli', 3.0)",
+                [],
+            )
+            .unwrap();
+        let located = locate(dir.path(), &pane("p_1"), &none).unwrap();
+        assert_eq!(located.path, profile.join("state.db"));
+    }
+
+    /// A pane without a reported session, in `cwd`, whose agent started at `started` seconds.
+    fn unreported(cwd: &str, started: u64) -> (AgentPane, Process) {
+        let pane = AgentPane {
+            pane_id: "t1".into(),
+            agent: Some("hermes".into()),
+            cwd: Some(cwd.into()),
+            ..AgentPane::default()
+        };
+        let process = Process {
+            started: Some(
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(started),
+            ),
+            open: Vec::new(),
+        };
+        (pane, process)
+    }
+
+    fn session(db: &Connection, id: &str, cwd: &str, started: f64, active: Option<f64>) {
+        db.execute(
+            "INSERT INTO sessions (id, source, started_at, cwd, last_activity_at)
+             VALUES (?1, 'cli', ?2, ?3, ?4)",
+            params![id, started, cwd, active],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn without_a_report_the_directory_and_activity_since_the_start_find_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path());
+        session(&db, "old", "/w", 100.0, Some(150.0));
+        session(&db, "elsewhere", "/x", 1000.0, Some(1100.0));
+        session(&db, "resumed", "/w", 100.0, Some(1050.0));
+        session(&db, "fresh", "/w", 1010.0, None);
+        db.execute(
+            "INSERT INTO sessions (id, source, started_at) VALUES ('nowhere', 'tui', 1090.0),
+                 ('telegram', 'telegram', 1095.0)",
+            [],
+        )
+        .unwrap();
+
+        let (pane, process) = unreported("/w", 1000);
+        assert_eq!(
+            locate(dir.path(), &pane, &process).unwrap().session,
+            "resumed"
+        );
+        // Without a session of its directory, a terminal session of unknown directory.
+        let (pane, process) = unreported("/y", 1000);
+        assert_eq!(
+            locate(dir.path(), &pane, &process).unwrap().session,
+            "nowhere"
+        );
+        let (pane, process) = unreported("/w", 2000);
+        assert!(matches!(
+            locate(dir.path(), &pane, &process),
+            Err(TranscriptError::NotFound)
+        ));
+
+        // The newest across profiles, or only the database the agent holds open.
+        let profile = dir.path().join("profiles/work");
+        std::fs::create_dir_all(&profile).unwrap();
+        session(&database(&profile), "p", "/w", 1060.0, None);
+        let (pane, mut process) = unreported("/w", 1000);
+        let located = locate(dir.path(), &pane, &process).unwrap();
+        assert_eq!(located.session, "p");
+        assert_eq!(located.path, profile.join("state.db"));
+        process.open = vec![
+            std::fs::canonicalize(dir.path())
+                .unwrap()
+                .join("state.db-wal"),
+        ];
+        let located = locate(dir.path(), &pane, &process).unwrap();
+        assert_eq!(located.session, "resumed");
     }
 }

@@ -374,6 +374,8 @@ async fn sessions_start_agents_in_the_apps_spaces() {
             cwd: cwd.clone(),
             workspace_id: None,
             prompt: Some("fix the tests".into()),
+            model: None,
+            profile: None,
         })
         .await
         .unwrap();
@@ -416,6 +418,8 @@ async fn sessions_start_agents_in_the_apps_spaces() {
             cwd: cwd.clone(),
             workspace_id: Some("sp2".into()),
             prompt: Some("hello".into()),
+            model: None,
+            profile: None,
         })
         .await
         .unwrap();
@@ -433,6 +437,8 @@ async fn sessions_start_agents_in_the_apps_spaces() {
         cwd: cwd.clone(),
         workspace_id: None,
         prompt: None,
+        model: None,
+        profile: None,
     };
     let (status, detail) = problem(env.client.start_session(&session).await.unwrap_err());
     assert_eq!(
@@ -455,6 +461,8 @@ async fn sessions_start_agents_in_the_apps_spaces() {
             cwd: cwd.clone(),
             workspace_id: Some("sp2".into()),
             prompt: None,
+            model: None,
+            profile: None,
         })
         .await
         .unwrap();
@@ -464,6 +472,27 @@ async fn sessions_start_agents_in_the_apps_spaces() {
     assert_eq!(run["labels"]["kelpie.session"], json!("shell"));
     assert_eq!(run["labels"]["herdr.space"], json!("sp2"));
     assert!(run["argv"].as_array().unwrap().len() <= 2, "{run}");
+
+    // A model, passed on the command line (as argv: no shell reads it, so `[1m]` is fine).
+    let with_model = env
+        .client
+        .start_session(&NewSession {
+            agent: "claude".into(),
+            cwd: cwd.clone(),
+            workspace_id: None,
+            prompt: None,
+            model: Some("opus[1m]".into()),
+            profile: None,
+        })
+        .await
+        .unwrap();
+    assert!(with_model.ready);
+    let run = &env.core().calls("terminal.run")[3];
+    let argv = run["argv"].as_array().unwrap();
+    assert_eq!(
+        argv[argv.len() - 3..],
+        [json!("claude"), json!("--model"), json!("opus[1m]")]
+    );
     for _ in 0..100 {
         if env.agent(&started.pane_id).await.is_some() {
             break;
