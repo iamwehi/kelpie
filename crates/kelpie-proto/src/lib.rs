@@ -256,6 +256,10 @@ pub struct SessionOptions {
     /// none: any name is accepted).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub models: BTreeMap<String, Vec<String>>,
+    /// The agents of [`Self::agents`] that have profiles (Hermes), each with its profiles, the
+    /// one used without a choice first ([`NewSession::profile`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +289,10 @@ pub struct NewSession {
     /// [`MAX_MODEL_NAME`] bytes. None: the agent's own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The profile to start the agent with, one of its [`SessionOptions::profiles`]. None: the
+    /// one it uses by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 /// Longest model name a session can be started with.

@@ -394,12 +394,28 @@ pub struct SessionOptionsRecord {
     /// Agents that can be started with another model, each with models to suggest (most likely
     /// first; any name may be given).
     pub models: std::collections::HashMap<String, Vec<String>>,
+    /// Agents that have profiles (Hermes), each with its profiles, the one used by default first.
+    pub profiles: std::collections::HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct WorkspaceRecord {
     pub id: String,
     pub label: String,
+}
+
+/// A session to start: `agent` in `cwd`, in a new workspace or a new tab of `workspace_id`.
+/// `prompt` is sent once the agent is ready. `model` (for one of
+/// [`SessionOptionsRecord::models`]' agents) and `profile` (one of
+/// [`SessionOptionsRecord::profiles`]) start it with other than its defaults.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NewSessionRecord {
+    pub agent: String,
+    pub cwd: String,
+    pub workspace_id: Option<String>,
+    pub prompt: Option<String>,
+    pub model: Option<String>,
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -760,30 +776,27 @@ impl KelpieHosts {
                     })
                     .collect(),
                 models: options.models.into_iter().collect(),
+                profiles: options.profiles.into_iter().collect(),
             })
         })
         .await
     }
 
-    /// Starts `agent` in `cwd` on `host_id`: in a new workspace, or a new tab of `workspace_id`.
-    /// Sends `prompt` once the agent is ready, and starts it with `model` when given (one of
-    /// [`SessionOptionsRecord::models`]' agents). Takes as long as the agent needs to start.
+    /// Starts a session on `host_id` (see [`NewSessionRecord`]). Takes as long as the agent needs
+    /// to start.
     pub async fn start_session(
         &self,
         host_id: String,
-        agent: String,
-        cwd: String,
-        workspace_id: Option<String>,
-        prompt: Option<String>,
-        model: Option<String>,
+        session: NewSessionRecord,
     ) -> Result<SessionStartedRecord, KelpieError> {
         let manager = self.manager.clone();
         let session = NewSession {
-            agent,
-            cwd,
-            workspace_id,
-            prompt,
-            model,
+            agent: session.agent,
+            cwd: session.cwd,
+            workspace_id: session.workspace_id,
+            prompt: session.prompt,
+            model: session.model,
+            profile: session.profile,
         };
         self.on_runtime(async move {
             let started = manager.start_session(&host_id, &session).await?;

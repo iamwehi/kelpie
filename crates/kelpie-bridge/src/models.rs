@@ -1,5 +1,7 @@
 //! Starting an agent with another model than its default: the flag each agent takes, and the
-//! models to suggest, read from the agent's own settings on this host.
+//! models to suggest, read from the agent's own settings on this host. Also Hermes' profiles
+//! (`hermes -p <name>`): each a home of its own, `~/.hermes/profiles/<name>`, beside the default
+//! one, `~/.hermes`.
 //!
 //! Suggestions are only that: the app accepts any name, and the agent says whether it knows it.
 //! The settings files are the agents' own and change between versions; whatever cannot be read
@@ -31,6 +33,29 @@ const CLAUDE_ALIASES: &[&str] = &["fable", "opus", "sonnet", "haiku"];
 
 /// Most models suggested per agent.
 const MAX_SUGGESTIONS: usize = 12;
+
+/// The profile that is Hermes' home itself.
+const HERMES_DEFAULT_PROFILE: &str = "default";
+/// Most Hermes profiles offered.
+const MAX_PROFILES: usize = 32;
+
+/// The flag that starts `agent` with a profile, if it has profiles.
+pub(crate) fn profile_flag(agent: &str) -> Option<&'static str> {
+    (agent == "hermes").then_some("-p")
+}
+
+/// Hermes' rule for profile names: lowercase letters, digits, `-` and `_`, starting with a letter
+/// or digit, up to 64 characters.
+fn is_profile_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
 
 /// The flag that gives `agent` its model, if it takes one.
 pub(crate) fn flag(agent: &str) -> Option<&'static str> {
@@ -179,13 +204,77 @@ impl Settings {
             .collect()
     }
 
-    /// The default model in Hermes' `config.yaml`.
+    /// The default model in each Hermes profile's `config.yaml`, the profile used by default
+    /// first.
     fn hermes(&self) -> Vec<String> {
-        let dir = self.dir("HERMES_HOME", ".hermes");
-        dir.and_then(|dir| fs::read_to_string(dir.join("config.yaml")).ok())
-            .and_then(|text| hermes_default_model(&text))
-            .into_iter()
+        let Some(root) = self.hermes_root() else {
+            return Vec::new();
+        };
+        self.profiles("hermes")
+            .iter()
+            .filter_map(|profile| {
+                let home = hermes_home(&root, profile);
+                let text = fs::read_to_string(home.join("config.yaml")).ok()?;
+                hermes_default_model(&text)
+            })
             .collect()
+    }
+
+    /// Hermes' root: `$HERMES_HOME` (the root above it when it names a profile), else
+    /// `~/.hermes`.
+    fn hermes_root(&self) -> Option<PathBuf> {
+        let dir = self.dir("HERMES_HOME", ".hermes")?;
+        let parent = dir.parent().filter(|p| p.ends_with("profiles"));
+        Some(
+            parent
+                .and_then(Path::parent)
+                .map_or(dir.clone(), Path::to_path_buf),
+        )
+    }
+
+    /// The profiles `agent` can be started with, the one it uses without being told first; empty
+    /// when it has none.
+    pub(crate) fn profiles(&self, agent: &str) -> Vec<String> {
+        if profile_flag(agent).is_none() {
+            return Vec::new();
+        }
+        let Some(root) = self.hermes_root() else {
+            return Vec::new();
+        };
+        if !root.is_dir() {
+            return Vec::new();
+        }
+        let mut named: Vec<String> = fs::read_dir(root.join("profiles"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| is_profile_name(name) && name != HERMES_DEFAULT_PROFILE)
+            .collect();
+        named.sort();
+        // `hermes profile use` makes one the default (`active_profile`).
+        let active = fs::read_to_string(root.join("active_profile"))
+            .ok()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| named.contains(name));
+        let mut profiles: Vec<String> = active.iter().cloned().collect();
+        for name in std::iter::once(HERMES_DEFAULT_PROFILE.to_owned()).chain(named) {
+            if !profiles.contains(&name) {
+                profiles.push(name);
+            }
+        }
+        profiles.truncate(MAX_PROFILES);
+        profiles
+    }
+}
+
+/// The home of Hermes profile `profile` under `root`.
+fn hermes_home(root: &Path, profile: &str) -> PathBuf {
+    if profile == HERMES_DEFAULT_PROFILE {
+        root.to_owned()
+    } else {
+        root.join("profiles").join(profile)
     }
 }
 
@@ -309,6 +398,28 @@ mod tests {
             settings.suggestions("hermes"),
             ["anthropic/claude-opus-5.5"]
         );
+    }
+
+    #[test]
+    fn hermes_profiles_the_active_one_first() {
+        let home = tempfile::tempdir().unwrap();
+        let settings = Settings::under(home.path());
+        assert!(settings.profiles("hermes").is_empty());
+        let root = home.path().join(".hermes");
+        write(&root.join("config.yaml"), "model: base/m\n");
+        assert_eq!(settings.profiles("hermes"), ["default"]);
+        for name in ["work", "coder", ".deleted", "Bad Name"] {
+            fs::create_dir_all(root.join("profiles").join(name)).unwrap();
+        }
+        write(
+            &root.join("profiles/work/config.yaml"),
+            "model:\n  default: work/m\n",
+        );
+        assert_eq!(settings.profiles("hermes"), ["default", "coder", "work"]);
+        write(&root.join("active_profile"), "work\n");
+        assert_eq!(settings.profiles("hermes"), ["work", "default", "coder"]);
+        assert_eq!(settings.suggestions("hermes"), ["work/m", "base/m"]);
+        assert!(settings.profiles("claude").is_empty());
     }
 
     #[test]

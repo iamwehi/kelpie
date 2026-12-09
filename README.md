@@ -85,7 +85,8 @@ first message. It offers only the agents installed on the host: those the user's
 (checked again after a minute). Agents that take a model on their command line (Claude Code,
 Codex, opencode, pi, Gemini, Cursor, Copilot, Qwen and Hermes) can be started with another model
 than their default: the form suggests the ones named in the agent's own settings on the host, or
-any name can be typed. "Terminal" opens a plain shell there instead, straight into the
+any name can be typed. When Hermes has several profiles (`~/.hermes/profiles`), the form also
+offers a choice of profile, the one `hermes profile use` picked first. "Terminal" opens a plain shell there instead, straight into the
 live terminal; it is listed with the agents until it ends. "Close session" in an agent's menu
 stops it and closes its pane (and its tab or workspace, if nothing else is open there); shells
 started from the app close the same way, other shells cannot be closed from the phone. To turn

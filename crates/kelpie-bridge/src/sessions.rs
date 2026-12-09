@@ -7,7 +7,8 @@
 //! On herdr-core the same happens in the desktop app's spaces and tabs (see [`crate::sessions_core`]).
 //!
 //! Agents that take a model on their command line can be started with another one than their
-//! default ([`crate::models`]); the options suggest models for each.
+//! default ([`crate::models`]); the options suggest models for each. Hermes can also be started
+//! with one of its profiles.
 //!
 //! A session can also be a plain shell ([`SHELL`]): the new pane's shell, left as it is. The app
 //! lists it (and can close it) like an agent until it ends. The form offers only the agents whose
@@ -253,6 +254,8 @@ pub(crate) enum SessionError {
     BadDirectory(String),
     #[error("{0}")]
     BadModel(String),
+    #[error("{0}")]
+    BadProfile(String),
     #[error("the first prompt is limited to {MAX_INPUT_TEXT} bytes")]
     PromptTooLong,
     #[error("no such workspace")]
@@ -296,30 +299,50 @@ pub(crate) async fn options(
     }?;
     let settings = policy.settings.clone();
     let agents = options.agents.clone();
-    options.models = tokio::task::spawn_blocking(move || {
-        agents
-            .into_iter()
+    (options.models, options.profiles) = tokio::task::spawn_blocking(move || {
+        let models = agents
+            .iter()
             .filter(|agent| models::flag(agent).is_some())
-            .map(|agent| {
-                let suggested = settings.suggestions(&agent);
-                (agent, suggested)
-            })
-            .collect()
+            .map(|agent| (agent.clone(), settings.suggestions(agent)))
+            .collect();
+        let profiles = agents
+            .iter()
+            .map(|agent| (agent.clone(), settings.profiles(agent)))
+            .filter(|(_, profiles)| !profiles.is_empty())
+            .collect();
+        (models, profiles)
     })
     .await
     .unwrap_or_default();
     Ok(options)
 }
 
-/// The arguments that start `agent` with `model`. On herdr they are typed into a shell, so the
-/// name must not need quoting there.
-fn launch_args(
+/// The arguments that start `agent` with `profile` and `model`. On herdr they are typed into a
+/// shell, so the model's name must not need quoting there (a profile is one of those listed,
+/// whose names never do).
+async fn launch_args(
     backend: &Backend,
+    policy: &SessionPolicy,
     agent: &str,
+    profile: Option<&str>,
     model: Option<&str>,
 ) -> Result<Vec<String>, SessionError> {
+    let mut args = Vec::new();
+    if let Some(profile) = profile.filter(|p| !p.is_empty()) {
+        let settings = policy.settings.clone();
+        let owned = agent.to_owned();
+        let profiles = tokio::task::spawn_blocking(move || settings.profiles(&owned))
+            .await
+            .unwrap_or_default();
+        let flag = models::profile_flag(agent)
+            .filter(|_| profiles.iter().any(|p| p == profile))
+            .ok_or_else(|| {
+                SessionError::BadProfile(format!("{agent} has no profile {profile:?} on this host"))
+            })?;
+        args.extend([flag.to_owned(), profile.to_owned()]);
+    }
     let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
-        return Ok(Vec::new());
+        return Ok(args);
     };
     let flag = models::flag(agent)
         .ok_or_else(|| SessionError::BadModel(format!("{agent} cannot be given a model")))?;
@@ -328,7 +351,8 @@ fn launch_args(
             "{model:?} is not a model name this host can pass on"
         )));
     }
-    Ok(vec![flag.to_owned(), model.to_owned()])
+    args.extend([flag.to_owned(), model.to_owned()]);
+    Ok(args)
 }
 
 async fn herdr_options(
@@ -366,6 +390,7 @@ async fn herdr_options(
         home: home_text,
         workspaces,
         models: BTreeMap::new(),
+        profiles: BTreeMap::new(),
     })
 }
 
@@ -391,7 +416,14 @@ pub(crate) async fn start(
     if prompt.as_ref().is_some_and(|p| p.len() > MAX_INPUT_TEXT) {
         return Err(SessionError::PromptTooLong);
     }
-    let args = launch_args(backend, &request.agent, request.model.as_deref())?;
+    let args = launch_args(
+        backend,
+        policy,
+        &request.agent,
+        request.profile.as_deref(),
+        request.model.as_deref(),
+    )
+    .await?;
     let cwd = resolve_directory(&request.cwd, &home_dir())?;
     let cwd_text = cwd.to_string_lossy().into_owned();
     let herdr = match backend {

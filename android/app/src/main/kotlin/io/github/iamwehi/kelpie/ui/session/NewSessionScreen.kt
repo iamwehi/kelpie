@@ -149,6 +149,20 @@ fun NewSessionScreen(
                         }
                     }
 
+                    state.profiles?.let { profiles ->
+                        Section(stringResource(R.string.profile))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            profiles.forEach { profile ->
+                                FilterChip(
+                                    selected = profile == state.selectedProfile,
+                                    onClick = { vm.selectProfile(profile) },
+                                    label = { Text(profile) },
+                                    enabled = enabled,
+                                )
+                            }
+                        }
+                    }
+
                     state.models?.let { suggested ->
                         Section(stringResource(R.string.model))
                         OutlinedTextField(

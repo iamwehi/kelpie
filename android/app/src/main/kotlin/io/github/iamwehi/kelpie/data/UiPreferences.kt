@@ -57,11 +57,21 @@ class UiPreferences(private val store: DataStore<Preferences>) {
     /** The model last asked for when starting [agent] on [hostId]; null: the agent's default. */
     suspend fun lastModel(hostId: String, agent: String): String? = store.data.first()[modelKey(hostId, agent)]
 
-    suspend fun rememberSession(hostId: String, agent: String, directory: String, model: String? = null) {
+    /** The profile last chosen when starting [agent] on [hostId]. */
+    suspend fun lastProfile(hostId: String, agent: String): String? = store.data.first()[profileKey(hostId, agent)]
+
+    suspend fun rememberSession(
+        hostId: String,
+        agent: String,
+        directory: String,
+        model: String? = null,
+        profile: String? = null,
+    ) {
         store.edit {
             it[agentKey(hostId)] = agent
             it[dirKey(hostId)] = directory
             if (model != null) it[modelKey(hostId, agent)] = model else it.remove(modelKey(hostId, agent))
+            if (profile != null) it[profileKey(hostId, agent)] = profile
         }
     }
 
@@ -76,5 +86,6 @@ class UiPreferences(private val store: DataStore<Preferences>) {
         private fun agentKey(hostId: String) = stringPreferencesKey("session_agent_$hostId")
         private fun dirKey(hostId: String) = stringPreferencesKey("session_dir_$hostId")
         private fun modelKey(hostId: String, agent: String) = stringPreferencesKey("session_model_${hostId}_$agent")
+        private fun profileKey(hostId: String, agent: String) = stringPreferencesKey("session_profile_${hostId}_$agent")
     }
 }

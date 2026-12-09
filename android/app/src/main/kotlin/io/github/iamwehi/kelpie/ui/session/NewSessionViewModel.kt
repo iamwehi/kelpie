@@ -42,6 +42,8 @@ sealed interface OptionsState {
         val shell: Boolean = false,
         /** Agents that can be given a model, with models to suggest. */
         val models: Map<String, List<String>> = emptyMap(),
+        /** Agents with profiles (Hermes), the one used by default first. */
+        val profiles: Map<String, List<String>> = emptyMap(),
     ) : OptionsState
 }
 
@@ -55,6 +57,8 @@ data class NewSessionState(
     val prompt: String = "",
     /** The model asked for; blank: the agent's default. */
     val model: String = "",
+    /** The profile chosen; null: the one the agent uses by default. */
+    val profile: String? = null,
     val starting: Boolean = false,
     val error: String? = null,
 ) {
@@ -63,6 +67,14 @@ data class NewSessionState(
     /** The models to suggest for the chosen agent, or null when it cannot be given one. */
     val models: List<String>?
         get() = (options as? OptionsState.Loaded)?.models?.get(agent)
+
+    /** The chosen agent's profiles, when there is a choice (more than one). */
+    val profiles: List<String>?
+        get() = (options as? OptionsState.Loaded)?.profiles?.get(agent)?.takeIf { it.size > 1 }
+
+    /** The profile the session starts with, of [profiles]. */
+    val selectedProfile: String?
+        get() = profiles?.let { all -> profile?.takeIf { it in all } ?: all.first() }
 
     val canStart: Boolean
         get() = !starting && hostId != null && agent != null && directory.isNotBlank() &&
@@ -78,6 +90,7 @@ private data class Form(
     val workspaceId: String? = null,
     val prompt: String = "",
     val model: String = "",
+    val profile: String? = null,
     val starting: Boolean = false,
     val error: String? = null,
 )
@@ -123,6 +136,7 @@ class NewSessionViewModel(
             workspaceId = f.workspaceId,
             prompt = f.prompt,
             model = f.model,
+            profile = f.profile,
             starting = f.starting,
             error = f.error,
         )
@@ -170,27 +184,38 @@ class NewSessionViewModel(
         val agent = lastAgent?.takeIf { a -> a in agents || (shell && a == SHELL) }
             ?: agents.firstOrNull() ?: SHELL.takeIf { shell }
         val model = agent?.let { preferences.lastModel(hostId, it) }.orEmpty()
+        val profile = agent?.let { preferences.lastProfile(hostId, it) }
         form.update {
             if (it.hostId != hostId) return@update it
             it.copy(
-                options = OptionsState.Loaded(agents, dirs, options.workspaces, shell, options.models),
+                options = OptionsState.Loaded(agents, dirs, options.workspaces, shell, options.models, options.profiles),
                 agent = agent,
                 directory = lastDir ?: dirs.firstOrNull().orEmpty(),
                 workspaceId = null,
                 model = model,
+                profile = profile,
             )
         }
     }
 
-    /** Picks [agent], with the model last asked for with it on this host. */
+    /** Picks [agent], with the model and profile last chosen with it on this host. */
     fun selectAgent(agent: String) {
         val hostId = form.value.hostId ?: return
-        form.update { it.copy(agent = agent, model = "") }
+        form.update { it.copy(agent = agent, model = "", profile = null) }
         viewModelScope.launch {
-            val model = preferences.lastModel(hostId, agent) ?: return@launch
-            form.update { if (it.hostId == hostId && it.agent == agent && it.model.isEmpty()) it.copy(model = model) else it }
+            val model = preferences.lastModel(hostId, agent)
+            val profile = preferences.lastProfile(hostId, agent)
+            form.update {
+                if (it.hostId != hostId || it.agent != agent) return@update it
+                it.copy(
+                    model = it.model.ifEmpty { model.orEmpty() },
+                    profile = it.profile ?: profile,
+                )
+            }
         }
     }
+
+    fun selectProfile(profile: String) = form.update { it.copy(profile = profile) }
 
     fun setModel(model: String) = form.update { it.copy(model = model, error = null) }
 
@@ -211,8 +236,12 @@ class NewSessionViewModel(
                 val prompt = f.prompt.trim().ifEmpty { null }?.takeIf { agent != SHELL }
                 val offered = (f.options as? OptionsState.Loaded)?.models.orEmpty()
                 val model = f.model.trim().ifEmpty { null }?.takeIf { agent in offered }
-                val started = repository.startSession(hostId, agent, f.directory.trim(), f.workspaceId, prompt, model)
-                preferences.rememberSession(hostId, agent, f.directory.trim(), model)
+                val profiles = (f.options as? OptionsState.Loaded)?.profiles?.get(agent)?.takeIf { it.size > 1 }
+                val chosen = profiles?.let { all -> f.profile?.takeIf { it in all } ?: all.first() }
+                // The first is the one the agent uses anyway: left to it.
+                val profile = chosen?.takeIf { it != profiles.first() }
+                val started = repository.startSession(hostId, agent, f.directory.trim(), f.workspaceId, prompt, model, profile)
+                preferences.rememberSession(hostId, agent, f.directory.trim(), model, chosen)
                 val draft = prompt?.takeIf { !started.prompted }
                 events.send(StartedSession(hostId, started.paneId, draft, shell = agent == SHELL))
             } catch (e: KelpieException) {

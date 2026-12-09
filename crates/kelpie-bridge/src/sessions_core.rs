@@ -207,6 +207,7 @@ pub(crate) async fn options(
         home,
         workspaces,
         models: BTreeMap::new(),
+        profiles: BTreeMap::new(),
     })
 }
 

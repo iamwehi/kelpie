@@ -8,6 +8,7 @@ import io.github.iamwehi.kelpie.core.HostRecord
 import io.github.iamwehi.kelpie.core.HostStateRecord
 import io.github.iamwehi.kelpie.core.KelpieException
 import io.github.iamwehi.kelpie.core.KelpieHosts
+import io.github.iamwehi.kelpie.core.NewSessionRecord
 import io.github.iamwehi.kelpie.core.SessionOptionsRecord
 import io.github.iamwehi.kelpie.core.SessionStartedRecord
 import io.github.iamwehi.kelpie.core.TerminalListener
@@ -127,8 +128,8 @@ class HostsRepository(
     suspend fun sessionOptions(hostId: String): SessionOptionsRecord = core.sessionOptions(hostId)
 
     /**
-     * Starts [agent] in [cwd], with [model] when given; returns once it is ready, blocked, or slow
-     * to start (~30 s).
+     * Starts [agent] in [cwd], with [model] and [profile] when given; returns once it is ready,
+     * blocked, or slow to start (~30 s).
      */
     suspend fun startSession(
         hostId: String,
@@ -137,7 +138,8 @@ class HostsRepository(
         workspaceId: String?,
         prompt: String?,
         model: String? = null,
-    ): SessionStartedRecord = core.startSession(hostId, agent, cwd, workspaceId, prompt, model)
+        profile: String? = null,
+    ): SessionStartedRecord = core.startSession(hostId, NewSessionRecord(agent, cwd, workspaceId, prompt, model, profile))
 
     private companion object {
         const val TAG = "Kelpie"

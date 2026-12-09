@@ -375,6 +375,7 @@ async fn sessions_start_agents_in_the_apps_spaces() {
             workspace_id: None,
             prompt: Some("fix the tests".into()),
             model: None,
+            profile: None,
         })
         .await
         .unwrap();
@@ -418,6 +419,7 @@ async fn sessions_start_agents_in_the_apps_spaces() {
             workspace_id: Some("sp2".into()),
             prompt: Some("hello".into()),
             model: None,
+            profile: None,
         })
         .await
         .unwrap();
@@ -436,6 +438,7 @@ async fn sessions_start_agents_in_the_apps_spaces() {
         workspace_id: None,
         prompt: None,
         model: None,
+        profile: None,
     };
     let (status, detail) = problem(env.client.start_session(&session).await.unwrap_err());
     assert_eq!(
@@ -459,6 +462,7 @@ async fn sessions_start_agents_in_the_apps_spaces() {
             workspace_id: Some("sp2".into()),
             prompt: None,
             model: None,
+            profile: None,
         })
         .await
         .unwrap();
@@ -478,6 +482,7 @@ async fn sessions_start_agents_in_the_apps_spaces() {
             workspace_id: None,
             prompt: None,
             model: Some("opus[1m]".into()),
+            profile: None,
         })
         .await
         .unwrap();
