@@ -6,10 +6,11 @@ pushes the container image, and creates the GitHub release.
 
 ## Cut a release
 
-1. Bump `version` in `[workspace.package]` in `Cargo.toml`, refresh `Cargo.lock` (any
-   `cargo` command with `--locked` will tell you if it is stale), and bump the Android
-   defaults (`versionCode`/`versionName` in `android/app/build.gradle.kts`, used by local
-   and F-Droid builds; the release workflow overrides both from the tag). Commit all of it.
+1. Bump `version` in `[workspace.package]` in `Cargo.toml`, refresh `Cargo.lock` and
+   `fuzz/Cargo.lock` (`cargo update --workspace`, once at the root and once in `fuzz/`; the
+   fuzz crate has its own lock file, and CI's `--locked` fails on a stale one), and bump the
+   Android defaults (`versionCode`/`versionName` in `android/app/build.gradle.kts`, used by
+   local and F-Droid builds; the release workflow overrides both from the tag). Commit all of it.
    The workflow refuses a tag whose base version does not match.
 2. Tag the commit (normally on `main`) and push the tag:
 
