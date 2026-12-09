@@ -235,21 +235,6 @@ impl Layout {
     pub(crate) fn has_space(&self, id: &str) -> bool {
         self.spaces.iter().any(|s| s.id == id)
     }
-
-    /// `(id, name)` of every space, named or not (unnamed: its folder's name).
-    pub(crate) fn spaces(&self, home: Option<&str>) -> Vec<(String, String)> {
-        self.spaces
-            .iter()
-            .map(|s| {
-                let name = if s.name.is_empty() {
-                    folder_name(&s.folder, home)
-                } else {
-                    s.name.clone()
-                };
-                (s.id.clone(), name)
-            })
-            .collect()
-    }
 }
 
 /// A folder as the desktop app names an unnamed space: its last component, `~` at home.
@@ -462,6 +447,17 @@ impl Model {
         }
         (workspaces, tabs)
     }
+
+    /// `(id, name)` of every space of the layout, in its order, named as [`Self::names`] does:
+    /// as the app shows them. (A space's `folder` is where it was opened, not what it shows.)
+    pub(crate) fn spaces(&self) -> Vec<(String, String)> {
+        let (mut names, _) = self.names();
+        self.layout
+            .spaces
+            .iter()
+            .map(|s| (s.id.clone(), names.remove(&s.id).unwrap_or_default()))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -498,6 +494,31 @@ mod tests {
         let model = Model::new(layout(), Some("/home/me".into()));
         assert_eq!(model.names().0["sp1"], "Kelpie");
         assert_eq!(folder_name("/home/me", Some("/home/me")), "~");
+    }
+
+    #[test]
+    fn spaces_are_named_as_the_app_shows_them() {
+        // Two spaces opened in the same folder, which the app now shows by other names.
+        let layout = Layout::parse(&json!({"spaces": [
+            {"id": "sp1", "name": "", "folder": "/home/me/Grimoire", "tabs": [{"id": "tb1"}]},
+            {"id": "sp2", "name": "", "folder": "/home/me/Grimoire", "tabs": [{"id": "tb2"}]},
+            {"id": "sp3", "name": "Docs", "folder": "/home/me/Grimoire", "tabs": []},
+            {"id": "sp4", "name": "", "folder": "/home/me/Kelpie", "tabs": []},
+        ]}));
+        let mut model = Model::new(layout, Some("/home/me".into()));
+        model.upsert(terminal(json!({"address": "t1", "state": "live",
+            "labels": {"herdr.space": "sp1", "herdr.tab": "tb1", "where": "crops / 1"}})));
+        model.upsert(terminal(json!({"address": "t2", "state": "live",
+            "labels": {"herdr.space": "sp2", "herdr.tab": "tb2", "where": "wstack / 1"}})));
+        assert_eq!(
+            model.spaces(),
+            [
+                ("sp1".to_owned(), "crops".to_owned()),
+                ("sp2".into(), "wstack".into()),
+                ("sp3".into(), "Docs".into()),
+                ("sp4".into(), "Kelpie".into()),
+            ]
+        );
     }
 
     #[test]

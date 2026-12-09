@@ -19,7 +19,7 @@ use tokio::time::Instant;
 
 use crate::{
     sessions::{Closed, MAX_DIRECTORIES, SessionError},
-    sync_core::Layout,
+    sync_core::{Layout, Model},
 };
 
 /// Agents that can be started on herdr-core, by Kelpie's name, and how to start them (as the
@@ -188,8 +188,13 @@ pub(crate) async fn options(
         directories.push(home.clone());
     }
     let layout = Layout::parse(&core.doc_get(LAYOUT_DOC).await?.value);
-    let workspaces = layout
-        .spaces(Some(&home))
+    // Named as the app shows them: from its terminals' `where` labels before the folder.
+    let mut model = Model::new(layout, Some(home.clone()));
+    for terminal in terminals {
+        model.upsert(terminal);
+    }
+    let workspaces = model
+        .spaces()
         .into_iter()
         .map(|(workspace_id, label)| WorkspaceRef {
             workspace_id,

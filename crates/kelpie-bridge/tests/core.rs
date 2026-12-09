@@ -363,7 +363,8 @@ async fn sessions_start_agents_in_the_apps_spaces() {
         .iter()
         .map(|w| (w.workspace_id.as_str(), w.label.as_str()))
         .collect();
-    assert_eq!(spaces, [("sp1", "kelpie"), ("sp2", "Docs")]);
+    // Named as the app shows them (its `where` label), not after the folder.
+    assert_eq!(spaces, [("sp1", "Kelpie"), ("sp2", "Docs")]);
 
     // A new space, with a first prompt once the agent is ready.
     let started = env
