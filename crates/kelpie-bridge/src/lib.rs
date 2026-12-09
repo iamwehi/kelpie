@@ -8,6 +8,7 @@ pub mod devices;
 pub mod doctor;
 mod events;
 mod files;
+mod models;
 pub mod pair;
 pub mod push;
 pub mod revocation;

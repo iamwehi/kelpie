@@ -40,6 +40,8 @@ sealed interface OptionsState {
         val workspaces: List<WorkspaceRecord>,
         /** The host can start a plain shell. */
         val shell: Boolean = false,
+        /** Agents that can be given a model, with models to suggest. */
+        val models: Map<String, List<String>> = emptyMap(),
     ) : OptionsState
 }
 
@@ -51,10 +53,16 @@ data class NewSessionState(
     val directory: String = "",
     val workspaceId: String? = null,
     val prompt: String = "",
+    /** The model asked for; blank: the agent's default. */
+    val model: String = "",
     val starting: Boolean = false,
     val error: String? = null,
 ) {
     val shell: Boolean get() = agent == SHELL
+
+    /** The models to suggest for the chosen agent, or null when it cannot be given one. */
+    val models: List<String>?
+        get() = (options as? OptionsState.Loaded)?.models?.get(agent)
 
     val canStart: Boolean
         get() = !starting && hostId != null && agent != null && directory.isNotBlank() &&
@@ -69,6 +77,7 @@ private data class Form(
     val directory: String = "",
     val workspaceId: String? = null,
     val prompt: String = "",
+    val model: String = "",
     val starting: Boolean = false,
     val error: String? = null,
 )
@@ -113,6 +122,7 @@ class NewSessionViewModel(
             directory = f.directory,
             workspaceId = f.workspaceId,
             prompt = f.prompt,
+            model = f.model,
             starting = f.starting,
             error = f.error,
         )
@@ -157,19 +167,32 @@ class NewSessionViewModel(
         val (offered, shell) = splitShell(options.agents)
         val agents = orderAgents(offered, repository.agents.value, hostId)
         val dirs = options.directories.map { abbreviate(it, options.home) }
+        val agent = lastAgent?.takeIf { a -> a in agents || (shell && a == SHELL) }
+            ?: agents.firstOrNull() ?: SHELL.takeIf { shell }
+        val model = agent?.let { preferences.lastModel(hostId, it) }.orEmpty()
         form.update {
             if (it.hostId != hostId) return@update it
             it.copy(
-                options = OptionsState.Loaded(agents, dirs, options.workspaces, shell),
-                agent = lastAgent?.takeIf { a -> a in agents || (shell && a == SHELL) }
-                    ?: agents.firstOrNull() ?: SHELL.takeIf { shell },
+                options = OptionsState.Loaded(agents, dirs, options.workspaces, shell, options.models),
+                agent = agent,
                 directory = lastDir ?: dirs.firstOrNull().orEmpty(),
                 workspaceId = null,
+                model = model,
             )
         }
     }
 
-    fun selectAgent(agent: String) = form.update { it.copy(agent = agent) }
+    /** Picks [agent], with the model last asked for with it on this host. */
+    fun selectAgent(agent: String) {
+        val hostId = form.value.hostId ?: return
+        form.update { it.copy(agent = agent, model = "") }
+        viewModelScope.launch {
+            val model = preferences.lastModel(hostId, agent) ?: return@launch
+            form.update { if (it.hostId == hostId && it.agent == agent && it.model.isEmpty()) it.copy(model = model) else it }
+        }
+    }
+
+    fun setModel(model: String) = form.update { it.copy(model = model, error = null) }
 
     fun setDirectory(dir: String) = form.update { it.copy(directory = dir, error = null) }
 
@@ -186,8 +209,10 @@ class NewSessionViewModel(
             try {
                 // A shell takes no first message.
                 val prompt = f.prompt.trim().ifEmpty { null }?.takeIf { agent != SHELL }
-                val started = repository.startSession(hostId, agent, f.directory.trim(), f.workspaceId, prompt)
-                preferences.rememberSession(hostId, agent, f.directory.trim())
+                val offered = (f.options as? OptionsState.Loaded)?.models.orEmpty()
+                val model = f.model.trim().ifEmpty { null }?.takeIf { agent in offered }
+                val started = repository.startSession(hostId, agent, f.directory.trim(), f.workspaceId, prompt, model)
+                preferences.rememberSession(hostId, agent, f.directory.trim(), model)
                 val draft = prompt?.takeIf { !started.prompted }
                 events.send(StartedSession(hostId, started.paneId, draft, shell = agent == SHELL))
             } catch (e: KelpieException) {

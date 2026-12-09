@@ -351,11 +351,12 @@ impl Client {
         &self,
         name: &str,
         kind: &str,
+        args: &[String],
         pane_id: &str,
         startup_timeout: Duration,
     ) -> Result<AgentInfo, CallError> {
         let params = AgentStartParams {
-            args: Vec::new(),
+            args: args.to_vec(),
             kind: kind.to_owned(),
             name: name.to_owned(),
             pane_id: pane_id.to_owned(),

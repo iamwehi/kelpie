@@ -149,6 +149,36 @@ fun NewSessionScreen(
                         }
                     }
 
+                    state.models?.let { suggested ->
+                        Section(stringResource(R.string.model))
+                        OutlinedTextField(
+                            value = state.model,
+                            onValueChange = vm::setModel,
+                            placeholder = { Text(stringResource(R.string.model_hint)) },
+                            singleLine = true,
+                            enabled = enabled,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = state.model.isBlank(),
+                                onClick = { vm.setModel("") },
+                                label = { Text(stringResource(R.string.model_default)) },
+                                enabled = enabled,
+                            )
+                            suggested.forEach { model ->
+                                FilterChip(
+                                    selected = model == state.model.trim(),
+                                    onClick = { vm.setModel(model) },
+                                    label = { Text(model, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    enabled = enabled,
+                                )
+                            }
+                        }
+                    }
+
                     Section(stringResource(R.string.directory))
                     OutlinedTextField(
                         value = state.directory,

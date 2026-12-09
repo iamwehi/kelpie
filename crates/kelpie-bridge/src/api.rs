@@ -212,6 +212,7 @@ impl From<SessionError> for ApiError {
             SessionError::Disabled => StatusCode::FORBIDDEN,
             SessionError::AgentNotAllowed(_)
             | SessionError::BadDirectory(_)
+            | SessionError::BadModel(_)
             | SessionError::Start(StartError::NotLaunched { .. }) => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }

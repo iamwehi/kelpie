@@ -82,7 +82,10 @@ whether it answers.
 The app's "+" starts a new agent session on a host: a new herdr workspace (or a tab in an existing
 one; on herdr-core a space or tab in the desktop app) in a directory you pick, with an optional
 first message. It offers only the agents installed on the host: those the user's shell finds
-(checked again after a minute). "Terminal" opens a plain shell there instead, straight into the
+(checked again after a minute). Agents that take a model on their command line (Claude Code,
+Codex, opencode, pi, Gemini, Cursor, Copilot, Qwen and Hermes) can be started with another model
+than their default: the form suggests the ones named in the agent's own settings on the host, or
+any name can be typed. "Terminal" opens a plain shell there instead, straight into the
 live terminal; it is listed with the agents until it ends. "Close session" in an agent's menu
 stops it and closes its pane (and its tab or workspace, if nothing else is open there); shells
 started from the app close the same way, other shells cannot be closed from the phone. To turn

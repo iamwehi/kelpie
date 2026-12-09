@@ -126,14 +126,18 @@ class HostsRepository(
 
     suspend fun sessionOptions(hostId: String): SessionOptionsRecord = core.sessionOptions(hostId)
 
-    /** Starts [agent] in [cwd]; returns once it is ready, blocked, or slow to start (~30 s). */
+    /**
+     * Starts [agent] in [cwd], with [model] when given; returns once it is ready, blocked, or slow
+     * to start (~30 s).
+     */
     suspend fun startSession(
         hostId: String,
         agent: String,
         cwd: String,
         workspaceId: String?,
         prompt: String?,
-    ): SessionStartedRecord = core.startSession(hostId, agent, cwd, workspaceId, prompt)
+        model: String? = null,
+    ): SessionStartedRecord = core.startSession(hostId, agent, cwd, workspaceId, prompt, model)
 
     private companion object {
         const val TAG = "Kelpie"

@@ -206,12 +206,14 @@ pub(crate) async fn options(
         directories,
         home,
         workspaces,
+        models: BTreeMap::new(),
     })
 }
 
 pub(crate) async fn start(
     core: &hc::Client,
     agent: &str,
+    args: &[String],
     cwd: &str,
     workspace_id: Option<&str>,
     prompt: Option<&str>,
@@ -232,7 +234,14 @@ pub(crate) async fn start(
     ]);
     let terminal = core
         .run(&RunParams {
-            argv: launcher(&shell, command),
+            argv: launcher(
+                &shell,
+                &[
+                    command,
+                    &args.iter().map(String::as_str).collect::<Vec<_>>(),
+                ]
+                .concat(),
+            ),
             cwd: Some(cwd.to_owned()),
             labels,
             keep: true,

@@ -3,6 +3,8 @@
 //! Shared by `kelpie-bridge` (server) and `kelpie-core` (client). Clients must ignore unknown
 //! fields and unknown event names, so fields and events can be added within v1.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 pub mod keys;
@@ -249,6 +251,11 @@ pub struct SessionOptions {
     pub home: String,
     /// Existing workspaces a session can open a tab in.
     pub workspaces: Vec<WorkspaceRef>,
+    /// The agents of [`Self::agents`] that can be started with another model than their own
+    /// default ([`NewSession::model`]), each with models to suggest, most likely first (possibly
+    /// none: any name is accepted).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,7 +281,14 @@ pub struct NewSession {
     /// First prompt, sent once the agent is ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// The model to start the agent with, for an agent of [`SessionOptions::models`]; at most
+    /// [`MAX_MODEL_NAME`] bytes. None: the agent's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
+
+/// Longest model name a session can be started with.
+pub const MAX_MODEL_NAME: usize = 128;
 
 /// `201` answer to `POST /v1/sessions`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

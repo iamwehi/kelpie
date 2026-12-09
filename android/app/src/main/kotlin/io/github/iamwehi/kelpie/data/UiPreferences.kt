@@ -54,10 +54,14 @@ class UiPreferences(private val store: DataStore<Preferences>) {
         return prefs[agentKey(hostId)] to prefs[dirKey(hostId)]
     }
 
-    suspend fun rememberSession(hostId: String, agent: String, directory: String) {
+    /** The model last asked for when starting [agent] on [hostId]; null: the agent's default. */
+    suspend fun lastModel(hostId: String, agent: String): String? = store.data.first()[modelKey(hostId, agent)]
+
+    suspend fun rememberSession(hostId: String, agent: String, directory: String, model: String? = null) {
         store.edit {
             it[agentKey(hostId)] = agent
             it[dirKey(hostId)] = directory
+            if (model != null) it[modelKey(hostId, agent)] = model else it.remove(modelKey(hostId, agent))
         }
     }
 
@@ -71,5 +75,6 @@ class UiPreferences(private val store: DataStore<Preferences>) {
         private val CONFIRM_CLOSE = booleanPreferencesKey("confirm_close")
         private fun agentKey(hostId: String) = stringPreferencesKey("session_agent_$hostId")
         private fun dirKey(hostId: String) = stringPreferencesKey("session_dir_$hostId")
+        private fun modelKey(hostId: String, agent: String) = stringPreferencesKey("session_model_${hostId}_$agent")
     }
 }

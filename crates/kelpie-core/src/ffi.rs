@@ -391,6 +391,9 @@ pub struct SessionOptionsRecord {
     pub home: String,
     /// Workspaces a session can open a tab in.
     pub workspaces: Vec<WorkspaceRecord>,
+    /// Agents that can be started with another model, each with models to suggest (most likely
+    /// first; any name may be given).
+    pub models: std::collections::HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -756,13 +759,15 @@ impl KelpieHosts {
                         label: w.label,
                     })
                     .collect(),
+                models: options.models.into_iter().collect(),
             })
         })
         .await
     }
 
     /// Starts `agent` in `cwd` on `host_id`: in a new workspace, or a new tab of `workspace_id`.
-    /// Sends `prompt` once the agent is ready. Takes as long as the agent needs to start.
+    /// Sends `prompt` once the agent is ready, and starts it with `model` when given (one of
+    /// [`SessionOptionsRecord::models`]' agents). Takes as long as the agent needs to start.
     pub async fn start_session(
         &self,
         host_id: String,
@@ -770,6 +775,7 @@ impl KelpieHosts {
         cwd: String,
         workspace_id: Option<String>,
         prompt: Option<String>,
+        model: Option<String>,
     ) -> Result<SessionStartedRecord, KelpieError> {
         let manager = self.manager.clone();
         let session = NewSession {
@@ -777,6 +783,7 @@ impl KelpieHosts {
             cwd,
             workspace_id,
             prompt,
+            model,
         };
         self.on_runtime(async move {
             let started = manager.start_session(&host_id, &session).await?;

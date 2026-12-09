@@ -112,9 +112,25 @@ pub async fn start(
     pane_id: &str,
     timing: Timing,
 ) -> Result<Started, StartError> {
+    start_with_args(client, name, kind, &[], pane_id, timing).await
+}
+
+/// [`start`], with `args` after the agent's command. herdr types them into the pane's shell:
+/// they must not need quoting.
+pub async fn start_with_args(
+    client: &Client,
+    name: &str,
+    kind: &str,
+    args: &[String],
+    pane_id: &str,
+    timing: Timing,
+) -> Result<Started, StartError> {
     let shell_deadline = Instant::now() + timing.shell_start;
     loop {
-        match client.agent_start(name, kind, pane_id, timing.ready).await {
+        match client
+            .agent_start(name, kind, args, pane_id, timing.ready)
+            .await
+        {
             Ok(_) => break,
             Err(CallError::Herdr(e))
                 if e.code == "agent_pane_busy" && Instant::now() < shell_deadline =>
