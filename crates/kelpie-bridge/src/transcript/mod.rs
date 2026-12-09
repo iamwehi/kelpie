@@ -340,7 +340,7 @@ pub(crate) async fn read(
         }
         "hermes" => {
             let dir = policy.hermes_dir.clone().ok_or_else(unsupported)?;
-            let located = blocking(move || hermes::locate(&dir, &pane)).await?;
+            let located = blocking(move || hermes::locate(&dir, &pane, &inspect(&pane))).await?;
             (located, hermes::read)
         }
         _ => return Err(unsupported()),

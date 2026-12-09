@@ -114,7 +114,8 @@ instead of terminal text: the bridge reads the record each agent keeps of it
 databases). herdr's integration for the agent (`herdr integration`) tells the bridge which
 conversation a pane holds; without it (and on herdr-core), the bridge finds it from the agent's
 process: the session file it has open, or the newest one of its directory written since it
-started (for opencode, the session whose title it shows). Hermes needs herdr's integration. Where
+started (for opencode, the session whose title it shows; for Hermes, the session of its directory
+active since it started, in any profile's database). Where
 a pi conversation was branched, a switcher shows the other branches. When Claude Code asks
 questions (its multiple-choice picker), they show as a form: pick the answers and submit, or
 "Chat about this" to talk them over instead. Other agents, and anything the
