@@ -89,7 +89,8 @@ any name can be typed. When Hermes has several profiles (`~/.hermes/profiles`), 
 offers a choice of profile, the one `hermes profile use` picked first. "Terminal" opens a plain shell there instead, straight into the
 live terminal; it is listed with the agents until it ends. "Close session" in an agent's menu
 stops it and closes its pane (and its tab or workspace, if nothing else is open there); shells
-started from the app close the same way, other shells cannot be closed from the phone. To turn
+started from the app close the same way, other shells cannot be closed from the phone. Holding a
+session in the inbox selects it; tap others to add them, then close them all at once. To turn
 starting sessions off or limit what can be started, edit the bridge's `config.toml`:
 
 ```toml
