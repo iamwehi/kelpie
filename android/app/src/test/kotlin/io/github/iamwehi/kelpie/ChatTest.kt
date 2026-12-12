@@ -6,6 +6,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import io.github.iamwehi.kelpie.core.TranscriptItemRecord
 import io.github.iamwehi.kelpie.ui.agent.ChatItem
+import io.github.iamwehi.kelpie.ui.agent.MdAlign
 import io.github.iamwehi.kelpie.ui.agent.MdBlock
 import io.github.iamwehi.kelpie.ui.agent.PromptOption
 import io.github.iamwehi.kelpie.ui.agent.inlineMarkdown
@@ -105,10 +106,46 @@ class ChatTest {
                 MdBlock.Item(1, "•", "nested"),
                 MdBlock.Item(0, "2.", "two"),
                 MdBlock.Code("val x = 1 # not a heading"),
-                MdBlock.Code("| a | b |\n|---|---|"),
+                MdBlock.Table(listOf("a", "b"), listOf(MdAlign.Start, MdAlign.Start), emptyList()),
                 MdBlock.Quote("quoted"),
                 MdBlock.Rule,
                 MdBlock.Code("unclosed"),
+            ),
+            blocks,
+        )
+    }
+
+    @Test
+    fun markdownTables() {
+        val blocks = parseMarkdown(
+            """
+            | Name | Size | Note |
+            |:-----|-----:|:----:|
+            | `a\|b` | 12 | **ok** |
+            | short |
+            | long | 1 | 2 | 3 |
+            | open | 7
+
+            | not | a table |
+            | no | delimiter |
+
+            | header only |
+            """.trimIndent(),
+        )
+        assertEquals(
+            listOf(
+                MdBlock.Table(
+                    listOf("Name", "Size", "Note"),
+                    listOf(MdAlign.Start, MdAlign.End, MdAlign.Center),
+                    listOf(
+                        listOf("`a|b`", "12", "**ok**"),
+                        listOf("short", "", ""),
+                        listOf("long", "1", "2"),
+                        listOf("open", "7", ""),
+                    ),
+                ),
+                MdBlock.Code("| not | a table |\n| no | delimiter |"),
+                MdBlock.Code("| header only |"),
             ),
             blocks,
         )
