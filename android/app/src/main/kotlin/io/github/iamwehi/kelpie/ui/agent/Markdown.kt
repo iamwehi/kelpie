@@ -48,7 +48,7 @@ sealed interface MdBlock {
     /** A table. [aligns] and every row have one entry per [header] cell; cells hold inline markup. */
     data class Table(val header: List<String>, val aligns: List<MdAlign>, val rows: List<List<String>>) : MdBlock
 
-    /** A list item; [marker] is `•` or its number, [depth] its nesting. */
+    /** A list item; [marker] is `•`, its number, or `☐`/`☑` for a task; [depth] its nesting. */
     data class Item(val depth: Int, val marker: String, val text: String) : MdBlock
     data class Quote(val text: String) : MdBlock
     data object Rule : MdBlock
@@ -62,6 +62,7 @@ private val BULLET = Regex("^(\\s*)[-*+]\\s+(.*)$")
 private val NUMBERED = Regex("^(\\s*)(\\d{1,9})[.)]\\s+(.*)$")
 private val RULE = Regex("^\\s*([-*_])(\\s*\\1){2,}\\s*$")
 private val FENCE = Regex("^\\s*(```|~~~)")
+private val TASK = Regex("^\\[([ xX])]\\s+(.*)$")
 private val DELIMITER = Regex("^:?-+:?$")
 
 /**
@@ -110,7 +111,12 @@ fun parseMarkdown(source: String): List<MdBlock> {
             BULLET.matches(line) -> {
                 flush()
                 val (indent, text) = BULLET.find(line)!!.destructured
-                blocks += MdBlock.Item(indent.length / 2, "•", text)
+                val task = TASK.find(text)
+                blocks += if (task == null) {
+                    MdBlock.Item(indent.length / 2, "•", text)
+                } else {
+                    MdBlock.Item(indent.length / 2, if (task.groupValues[1] == " ") "☐" else "☑", task.groupValues[2])
+                }
             }
             NUMBERED.matches(line) -> {
                 flush()
@@ -182,17 +188,19 @@ private fun tableCells(line: String): List<String> {
 }
 
 /**
- * Inline markup of [text]: `code`, **bold**, *italic*, [links](url) and backslash escapes.
+ * Inline markup of [text]: `code`, **bold**, *italic*, ~~struck~~, [links](url), bare and
+ * <bracketed> web addresses, and backslash escapes.
  * Underscores are left alone, as agents mostly write them in identifiers.
  */
 fun inlineMarkdown(text: String, code: SpanStyle, link: SpanStyle): AnnotatedString = buildAnnotatedString {
     var bold = false
     var italic = false
+    var struck = false
     var i = 0
     while (i < text.length) {
         val c = text[i]
         when {
-            c == '\\' && i + 1 < text.length && text[i + 1] in "\\`*_[]()#" -> {
+            c == '\\' && i + 1 < text.length && text[i + 1] in "\\`*_[]()#~<" -> {
                 append(text[i + 1])
                 i += 2
             }
@@ -224,6 +232,25 @@ fun inlineMarkdown(text: String, code: SpanStyle, link: SpanStyle): AnnotatedStr
                 italic = true
                 i++
             }
+            text.startsWith("~~", i) && (struck || text.indexOf("~~", i + 2) > i + 2) -> {
+                if (struck) pop() else pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
+                struck = !struck
+                i += 2
+            }
+            c == '<' && bareUrlEnd(text, i + 1).let { it > 0 && text.getOrNull(it) == '>' } -> {
+                val end = text.indexOf('>', i)
+                pushLink(LinkAnnotation.Url(text.substring(i + 1, end), TextLinkStyles(link)))
+                append(text, i + 1, end)
+                pop()
+                i = end + 1
+            }
+            c == 'h' && (i == 0 || !text[i - 1].isLetterOrDigit()) && bareUrlEnd(text, i) > 0 -> {
+                val end = bareUrlEnd(text, i)
+                pushLink(LinkAnnotation.Url(text.substring(i, end), TextLinkStyles(link)))
+                append(text, i, end)
+                pop()
+                i = end
+            }
             c == '[' -> {
                 val close = text.indexOf("](", i + 1)
                 val end = if (close < 0) -1 else text.indexOf(')', close + 2)
@@ -244,6 +271,31 @@ fun inlineMarkdown(text: String, code: SpanStyle, link: SpanStyle): AnnotatedStr
             }
         }
     }
+}
+
+/**
+ * Where the web address starting at [at] ends, or -1 when none starts there. Punctuation that
+ * ends the sentence, or closes markup or a bracket around the address, is not part of it.
+ */
+private fun bareUrlEnd(text: String, at: Int): Int {
+    val scheme = when {
+        text.startsWith("https://", at) -> 8
+        text.startsWith("http://", at) -> 7
+        else -> return -1
+    }
+    var end = at + scheme
+    while (end < text.length && !text[end].isWhitespace() && text[end] !in "<>`\"") end++
+    while (end > at + scheme) {
+        val last = text[end - 1]
+        val url = text.subSequence(at, end)
+        when {
+            last in ".,;:!?'*~" -> end--
+            last == ')' && url.count { it == ')' } > url.count { it == '(' } -> end--
+            last == ']' && url.count { it == ']' } > url.count { it == '[' } -> end--
+            else -> break
+        }
+    }
+    return if (end > at + scheme) end else -1
 }
 
 /** A `*` at [at] starts italics when text follows it directly and another `*` ends it on a word. */

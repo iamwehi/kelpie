@@ -1,9 +1,11 @@
 package io.github.iamwehi.kelpie
 
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import io.github.iamwehi.kelpie.core.TranscriptItemRecord
 import io.github.iamwehi.kelpie.ui.agent.ChatItem
 import io.github.iamwehi.kelpie.ui.agent.MdAlign
@@ -149,6 +151,43 @@ class ChatTest {
             ),
             blocks,
         )
+    }
+
+    @Test
+    fun taskListsAndStruckText() {
+        assertEquals(
+            listOf(
+                MdBlock.Item(0, "☐", "open"),
+                MdBlock.Item(1, "☑", "done"),
+                MdBlock.Item(0, "☑", "also done"),
+                MdBlock.Item(0, "•", "[link](https://x.y) is no task"),
+                MdBlock.Item(0, "•", "[x]"),
+            ),
+            parseMarkdown("- [ ] open\n  - [x] done\n* [X] also done\n- [link](https://x.y) is no task\n- [x]"),
+        )
+        val text = inlineMarkdown("was ~~old **way**~~ new, ~~open and a\\~b ~ c", SpanStyle(), SpanStyle())
+        assertEquals("was old way new, ~~open and a~b ~ c", text.text)
+        assertEquals(
+            listOf("old way"),
+            text.spanStyles.filter { it.item.textDecoration == TextDecoration.LineThrough }.map { text.text.substring(it.start, it.end) },
+        )
+    }
+
+    @Test
+    fun bareWebAddressesAreLinks() {
+        fun links(source: String) = inlineMarkdown(source, SpanStyle(), SpanStyle()).let { text ->
+            text.text to text.getLinkAnnotations(0, text.length).map { (it.item as LinkAnnotation.Url).url }
+        }
+        assertEquals(
+            "See https://a.b/c?d=1#e, (http://f.g/h_(i)) and https://j.k." to
+                listOf("https://a.b/c?d=1#e", "http://f.g/h_(i)", "https://j.k"),
+            links("See https://a.b/c?d=1#e, (http://f.g/h_(i)) and **https://j.k**."),
+        )
+        assertEquals("at https://a.b/c. Then" to listOf("https://a.b/c"), links("at <https://a.b/c>. Then"))
+        // A link written out keeps its own text and address; code is not searched.
+        assertEquals("https://a.b https://c.d" to listOf("https://e.f"), links("[https://a.b](https://e.f) `https://c.d`"))
+        // Not an address: no host, or the scheme is the tail of a word.
+        assertEquals("https:// xhttps://a.b a < b > c" to emptyList<String>(), links("https:// xhttps://a.b a < b > c"))
     }
 
     @Test
