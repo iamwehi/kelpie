@@ -156,6 +156,21 @@ seconds, then waits for a y/n answer. `tools/test-host` builds a Linux container
 and the bridge, to try several machines at once; it has a stand-in `claude` for trying new
 sessions without a real agent.
 
+## An agent that watches the others
+
+`kelpie-bridge mcp` serves the running bridge's agents as [MCP](https://modelcontextprotocol.io)
+tools on stdin and stdout, so that one agent (a manager) can keep an eye on the rest: which agents
+there are and what state each is in (`list_agents`), what they said and did (`read_transcript`),
+what is on their screen (`read_screen`), and when something changes (`wait_for_change`). The tools
+only read; nothing is typed into another agent. For Claude Code:
+
+```sh
+claude mcp add kelpie -- kelpie-bridge mcp
+```
+
+What these tools return is written by other agents and by whatever those agents read, so the
+manager is told to treat it as data, not as instructions.
+
 ## Trying it from a desktop
 
 ```sh
