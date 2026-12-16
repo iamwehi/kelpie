@@ -2,29 +2,34 @@
 //!
 //! One subscription to every terminal gives a snapshot and then each fact change; a second one
 //! follows the desktop app's layout document, which names spaces and tabs. A terminal is an
-//! agent while its program reports a status. When the core says the bridge missed events, or a
-//! stream breaks, everything is rebuilt from a fresh subscription; when the core is unreachable
-//! the loop retries with backoff, like the herdr sync.
+//! agent while its program reports a status, or while nanocode, which reports none, runs in it:
+//! its status is read from its session's log every [`NANOCODE_POLL`]. When the core says the
+//! bridge missed events, or a stream breaks, everything is rebuilt from a fresh subscription; when
+//! the core is unreachable the loop retries with backoff, like the herdr sync.
 
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
 use kelpie_herdr::hc::{
-    self, LAYOUT_DOC, Notification, Status, SubscribeParams, Terminal, TerminalEvent,
+    self, Foreground, LAYOUT_DOC, Notification, Status, SubscribeParams, Terminal, TerminalEvent,
 };
 use kelpie_proto::{AgentStatus, HerdrStatus, SERVER_HERDR_CORE, SHELL};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    nanocode::{self, Reading, SessionFile},
     sessions_core,
     state::{Observed, PaneFacts, Store},
     sync::Backoff,
 };
+
+/// How often the logs of nanocode's sessions are read for their status.
+const NANOCODE_POLL: Duration = Duration::from_secs(1);
 
 /// Workspace of terminals the desktop app does not show (started with `hc run`, say).
 pub(crate) const OTHER_WORKSPACE: &str = "hc";
@@ -43,12 +48,17 @@ enum SyncError {
 }
 
 /// Runs until `shutdown` is cancelled.
-pub(crate) async fn run(client: hc::Client, store: Arc<Store>, shutdown: CancellationToken) {
+pub(crate) async fn run(
+    client: hc::Client,
+    store: Arc<Store>,
+    nanocode_home: Option<PathBuf>,
+    shutdown: CancellationToken,
+) {
     let mut backoff = Backoff::new(Duration::from_millis(250), Duration::from_secs(30));
     loop {
         let outcome = tokio::select! {
             () = shutdown.cancelled() => return,
-            outcome = session(&client, &store) => outcome,
+            outcome = session(&client, &store, nanocode_home.as_ref()) => outcome,
         };
         let Err(error) = outcome;
         if matches!(error, SyncError::Missed) {
@@ -75,6 +85,7 @@ pub(crate) async fn run(client: hc::Client, store: Arc<Store>, shutdown: Cancell
 async fn session(
     client: &hc::Client,
     store: &Arc<Store>,
+    nanocode_home: Option<&PathBuf>,
 ) -> Result<std::convert::Infallible, SyncError> {
     let hello = client.hello().await?;
     if hello.generation != hc::GENERATION {
@@ -93,6 +104,10 @@ async fn session(
     for terminal in snapshot.terminals {
         model.upsert(terminal);
     }
+    // Before the panes are published, so they are found with their status.
+    model.watch_nanocode(nanocode_home).await;
+    let mut poll = tokio::time::interval(NANOCODE_POLL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let (workspaces, tabs) = model.names();
     store.replace_all(workspaces, tabs, model.observed_all());
     store.set_herdr(HerdrStatus {
@@ -118,6 +133,13 @@ async fn session(
                 Notification::Heartbeat => {}
                 Notification::Missed => return Err(SyncError::Missed),
             },
+            _ = poll.tick() => {
+                for address in model.watch_nanocode(nanocode_home).await {
+                    if let Some(observed) = model.observed(&address) {
+                        store.observe(observed);
+                    }
+                }
+            }
         }
     }
 }
@@ -143,11 +165,28 @@ async fn apply(
             model.remember_app(&address);
         }
         "finished" => {
+            nanocode_leaving(store, model, &address, None).await;
             let Some(terminal) = model.terminals.get_mut(&address) else {
                 return Ok(());
             };
             terminal.state = "finished".into();
             terminal.foreground = None;
+        }
+        // Only nanocode coming or going is shown.
+        "foreground" => {
+            let Ok(foreground) = serde_json::from_value::<Foreground>(event.data) else {
+                return Ok(());
+            };
+            nanocode_leaving(store, model, &address, Some(&foreground)).await;
+            let Some(terminal) = model.terminals.get_mut(&address) else {
+                return Ok(());
+            };
+            let was = nanocode::process_in(terminal);
+            terminal.foreground = Some(foreground);
+            if nanocode::process_in(terminal) == was {
+                return Ok(());
+            }
+            model.nanocode.remove(&address);
         }
         "removed" => {
             model.remove(&address);
@@ -155,7 +194,7 @@ async fn apply(
             return Ok(());
         }
         // Facts the bridge does not show.
-        "foreground" | "turn" | "size" | "keep" => return Ok(()),
+        "turn" | "size" | "keep" => return Ok(()),
         "created" => match serde_json::from_value::<Terminal>(event.data) {
             Ok(terminal) => model.upsert(terminal),
             Err(_) => refetch(client, model, &address).await?,
@@ -276,8 +315,52 @@ pub(crate) struct Model {
     terminals: HashMap<String, Terminal>,
     /// The last program each terminal's status named; a later record may leave it out.
     apps: HashMap<String, String>,
+    /// The session of nanocode in each terminal where it runs and has one.
+    nanocode: HashMap<String, Watched>,
     layout: Layout,
     home: Option<String>,
+}
+
+/// A session of nanocode, as read from its log.
+#[derive(Debug)]
+struct Watched {
+    session: SessionFile,
+    /// Where it stood when first read.
+    baseline: Reading,
+    status: AgentStatus,
+}
+
+/// Before nanocode leaves terminal `address` (for `next` in the foreground, or as the terminal
+/// finishes): what its log says last, so that a turn that ended is not taken for one cut short.
+async fn nanocode_leaving(
+    store: &Store,
+    model: &mut Model,
+    address: &str,
+    next: Option<&Foreground>,
+) {
+    if next.is_some_and(nanocode::is_nanocode) {
+        return;
+    }
+    let Some(watched) = model.nanocode.get(address) else {
+        return;
+    };
+    if watched.status != AgentStatus::Working {
+        return;
+    }
+    let session = watched.session.clone();
+    let Ok(Ok(reading)) = tokio::task::spawn_blocking(move || nanocode::read(&session)).await
+    else {
+        return;
+    };
+    let Some(watched) = model.nanocode.get_mut(address) else {
+        return;
+    };
+    watched.status = nanocode::status(&reading, &watched.baseline);
+    if watched.status != AgentStatus::Working
+        && let Some(observed) = model.observed(address)
+    {
+        store.observe(observed);
+    }
 }
 
 /// Where a terminal shows: workspace and tab ids.
@@ -291,6 +374,7 @@ impl Model {
         Self {
             terminals: HashMap::new(),
             apps: HashMap::new(),
+            nanocode: HashMap::new(),
             layout,
             home,
         }
@@ -316,6 +400,62 @@ impl Model {
     pub(crate) fn remove(&mut self, address: &str) {
         self.terminals.remove(address);
         self.apps.remove(address);
+        self.nanocode.remove(address);
+    }
+
+    /// Reads the session of each nanocode running (its home is `home`); answers the terminals
+    /// whose status changed.
+    async fn watch_nanocode(&mut self, home: Option<&PathBuf>) -> Vec<String> {
+        let running: Vec<(String, u32)> = self
+            .terminals
+            .values()
+            .filter_map(|t| Some((t.address.clone(), nanocode::process_in(t)?)))
+            .collect();
+        self.nanocode
+            .retain(|address, _| running.iter().any(|(a, _)| a == address));
+        let Some(home) = home.cloned().filter(|_| !running.is_empty()) else {
+            return Vec::new();
+        };
+        let read = tokio::task::spawn_blocking(move || {
+            running
+                .into_iter()
+                .map(|(address, pid)| {
+                    let session = nanocode::session_of(&home, &[pid]);
+                    let reading = session.as_ref().map(nanocode::read);
+                    (address, session, reading)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        let mut changed = Vec::new();
+        for (address, session, reading) in read {
+            let before = self.nanocode.get(&address).map(|w| w.status);
+            match (session, reading) {
+                (Some(session), Some(Ok(reading))) => {
+                    let mut watched = match self.nanocode.remove(&address) {
+                        Some(watched) if watched.session == session => watched,
+                        _ => Watched {
+                            session,
+                            baseline: reading.clone(),
+                            status: AgentStatus::Idle,
+                        },
+                    };
+                    watched.status = nanocode::status(&reading, &watched.baseline);
+                    self.nanocode.insert(address.clone(), watched);
+                }
+                (_, Some(Err(error))) => {
+                    tracing::debug!(%error, terminal = %address, "nanocode's session not read");
+                }
+                _ => {
+                    self.nanocode.remove(&address);
+                }
+            }
+            if self.nanocode.get(&address).map(|w| w.status) != before {
+                changed.push(address);
+            }
+        }
+        changed
     }
 
     /// `machine/` for a connected machine's terminal, else empty: ids in labels are local to
@@ -366,12 +506,20 @@ impl Model {
                 .or(self.apps.get(address).map(String::as_str));
             agent_kind(app.unwrap_or("agent"))
         });
+        // nanocode reports nothing: until its session is read, it waits.
+        let nanocode = nanocode::process_in(terminal).map(|_| {
+            self.nanocode
+                .get(address)
+                .map_or(AgentStatus::Idle, |w| w.status)
+        });
+        let agent = agent.or_else(|| nanocode.map(|_| nanocode::AGENT.to_owned()));
         // A shell started from the app lists until it ends (as what runs in it, if an agent).
         let agent = agent.or_else(|| sessions_core::is_shell(terminal).then(|| SHELL.to_owned()));
-        let status = terminal
-            .status
-            .as_ref()
-            .map_or(AgentStatus::Unknown, |s| map_status(&s.state));
+        let status = match (&terminal.status, nanocode) {
+            (Some(status), _) => map_status(&status.state),
+            (None, Some(status)) => status,
+            (None, None) => AgentStatus::Unknown,
+        };
         let name = terminal
             .name
             .clone()

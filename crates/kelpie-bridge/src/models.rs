@@ -26,6 +26,7 @@ const MODEL_FLAGS: &[(&str, &str)] = &[
     ("copilot", "--model"),
     ("qwen", "--model"),
     ("hermes", "--model"),
+    ("nanocode", "--model"),
 ];
 
 /// Claude Code's aliases for the latest models (`claude --help`).
@@ -123,6 +124,7 @@ impl Settings {
             "opencode" => self.opencode(),
             "pi" => self.pi(),
             "hermes" => self.hermes(),
+            "nanocode" => self.nanocode(),
             _ => Vec::new(),
         };
         let mut models: Vec<String> = Vec::new();
@@ -217,6 +219,15 @@ impl Settings {
                 let text = fs::read_to_string(home.join("config.yaml")).ok()?;
                 hermes_default_model(&text)
             })
+            .collect()
+    }
+
+    /// The model saved with `nanocode default`.
+    fn nanocode(&self) -> Vec<String> {
+        let dir = self.dir("NANOCODE_HOME", ".nanocode");
+        dir.and_then(|dir| json(&dir.join("defaults.json")))
+            .and_then(|defaults| defaults.get("model")?.as_str().map(str::to_owned))
+            .into_iter()
             .collect()
     }
 
@@ -398,6 +409,12 @@ mod tests {
             settings.suggestions("hermes"),
             ["anthropic/claude-opus-5.5"]
         );
+        assert!(settings.suggestions("nanocode").is_empty());
+        write(
+            &home.path().join(".nanocode/defaults.json"),
+            r#"{"harness": "claude", "model": "claude-sonnet-5-5"}"#,
+        );
+        assert_eq!(settings.suggestions("nanocode"), ["claude-sonnet-5-5"]);
     }
 
     #[test]

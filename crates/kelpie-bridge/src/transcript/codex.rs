@@ -147,9 +147,13 @@ fn parse_line(line: &[u8], offset: u64, out: &mut Vec<TranscriptItem>) {
     if line.kind != "response_item" {
         return;
     }
-    let item = &line.payload;
+    response_item(&line.payload, format!("{offset}:0"), out);
+}
+
+/// Appends the item of one Responses API item (a message, a tool call or its output), with the
+/// id `id`.
+pub(super) fn response_item(item: &Value, id: String, out: &mut Vec<TranscriptItem>) {
     let text = |key: &str| item.get(key).and_then(Value::as_str);
-    let id = format!("{offset}:0");
     let call_id = text("call_id").unwrap_or_default();
     match text("type") {
         Some("message") => {

@@ -286,6 +286,23 @@ impl FakeCore {
         self.with(|s| s.set_status(address, status));
     }
 
+    /// Another program comes to a terminal's foreground (emits `foreground`, as herdr-core does
+    /// with the new foreground for data).
+    pub fn set_foreground(&self, address: &str, pid: i64, argv: &[&str]) {
+        let name = argv
+            .first()
+            .and_then(|program| Path::new(program).file_name())
+            .map_or(String::new(), |name| name.to_string_lossy().into_owned());
+        self.with(|s| {
+            let Some(t) = s.terminals.get_mut(address) else {
+                return;
+            };
+            let foreground = json!({"pid": pid, "name": name, "argv": argv, "cwd": t["cwd"]});
+            t["foreground"] = foreground.clone();
+            s.emit(address, "foreground", foreground);
+        });
+    }
+
     /// The program exits (status cleared, then `finished`).
     pub fn finish(&self, address: &str) {
         self.with(|s| s.finish(address, "exited", json!(0)));

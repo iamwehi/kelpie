@@ -1,6 +1,6 @@
 //! The bridge on herdr-core end to end: fake herdr-core → bridge → HTTP → kelpie-core client.
 
-use std::{fs, path::PathBuf, sync::Arc, time::Duration};
+use std::{fs, io::Write, path::PathBuf, sync::Arc, time::Duration};
 
 use kelpie_bridge::{
     BridgeOptions, backend::BackendTarget, sessions::SessionPolicy, transcript::TranscriptPolicy,
@@ -12,6 +12,7 @@ use kelpie_herdr::{
 };
 use kelpie_proto::{
     Agent, AgentRemoved, AgentStatus, Event, NewSession, PaneInput, SERVER_HERDR_CORE,
+    TranscriptItem,
 };
 use serde_json::json;
 use tokio::time::timeout;
@@ -39,6 +40,23 @@ impl Env {
 
     fn claude_dir(&self) -> PathBuf {
         self.dir.path().join("claude")
+    }
+
+    /// Waits for pane `pane` to be listed as `agent` with `status`.
+    async fn wait_agent(&self, pane: &str, agent: &str, status: AgentStatus) {
+        for _ in 0..500 {
+            if let Some(a) = self.agent(pane).await
+                && a.agent.as_deref() == Some(agent)
+                && a.status == status
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!(
+            "{pane} never was {agent} {status:?}: {:?}",
+            self.agent(pane).await
+        );
     }
 
     async fn wait_connected(&self, connected: bool) {
@@ -105,7 +123,8 @@ async fn start(setup: impl FnOnce(&FakeCore)) -> Env {
             uploads: Default::default(),
             transcripts: TranscriptPolicy::disabled()
                 .with_claude_dir(dir.path().join("claude"))
-                .with_pi_dir(dir.path().join("pi")),
+                .with_pi_dir(dir.path().join("pi"))
+                .with_nanocode_dir(dir.path().join("nanocode")),
             terminal: Default::default(),
             revoked_file: None,
             push: Default::default(),
@@ -610,4 +629,147 @@ async fn missed_events_resync_and_a_restarted_core_reconnects() {
         .map(|a| a.pane_id)
         .collect();
     assert_eq!(agents, ["t5"]);
+}
+
+/// A line of a nanocode session log: `state` (the session's own) with records, inline.
+fn nanocode_line(state: serde_json::Value, records: &[(&str, serde_json::Value)]) -> String {
+    let mut header = json!({"type": "replace", "state_id": SESSION, "revision": 1,
+                            "payload": state.to_string().len(), "records": []});
+    let mut line = vec![state];
+    for (key, content) in records {
+        header["records"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"key": key, "value": content.to_string().len()}));
+        line.push(content.clone());
+    }
+    line.insert(0, header);
+    format!("{}\n", serde_json::Value::Array(line))
+}
+
+#[tokio::test]
+async fn nanocode_is_an_agent_while_it_runs_and_its_log_tells_its_status() {
+    let env = start(|core| {
+        core.set_doc("herdr-app", layout());
+        core.add_terminal(FakeTerminal::shell("t1", "sp1", "tb1"));
+    })
+    .await;
+    assert!(env.agent("t1").await.is_none());
+
+    // nanocode comes to the foreground: waiting for a first prompt.
+    env.core()
+        .set_foreground("t1", 777, &["/home/me/.nanocode/bin/nanocode"]);
+    env.wait_agent("t1", "nanocode", AgentStatus::Idle).await;
+
+    // A turn starts: the session its process owns says so.
+    let sessions = env.dir.path().join("nanocode/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(sessions.join(format!("{SESSION}.owner")), "777\n").unwrap();
+    let log = sessions.join(format!("{SESSION}.jsonl"));
+    let prompt = json!({"role": "user", "content": [{"type": "text", "text": "fix the tests"}]});
+    let reply = json!({"role": "assistant", "content": [{"type": "text", "text": "Fixed."}]});
+    let messages = |items: &[&str]| json!({"messages": {"tail": {"levels": [], "items": items}}});
+    let state = |operations, checkpoint| {
+        json!({"nanocode_durable_state": {"operations": operations,
+                                          "latest_checkpoint": checkpoint}})
+    };
+    let continuation = format!("={}", messages(&["b3:m0"]));
+    fs::write(
+        &log,
+        nanocode_line(
+            state(
+                json!({"op": {"status": "pending", "continuation": continuation}}),
+                json!(null),
+            ),
+            &[("b3:m0", prompt)],
+        ),
+    )
+    .unwrap();
+    env.wait_agent("t1", "nanocode", AgentStatus::Working).await;
+    let transcript = env.client.transcript("t1", None, None).await.unwrap();
+    assert_eq!(
+        (transcript.agent.as_str(), transcript.session.as_str()),
+        ("nanocode", SESSION)
+    );
+    assert!(matches!(
+        &transcript.items[..],
+        [TranscriptItem::User { text, .. }] if text == "fix the tests"
+    ));
+
+    // The turn ends.
+    let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+    file.write_all(
+        nanocode_line(
+            state(json!({}), json!("b3:cp")),
+            &[("b3:m1", reply), ("b3:cp", messages(&["b3:m0", "b3:m1"]))],
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    drop(file);
+    env.wait_agent("t1", "nanocode", AgentStatus::Done).await;
+    let more = env
+        .client
+        .transcript("t1", Some(&transcript.cursor), None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        &more.items[..],
+        [TranscriptItem::Assistant { text, .. }] if text == "Fixed."
+    ));
+
+    // nanocode exits to the shell: no longer an agent.
+    env.core().set_foreground("t1", 4242, &["zsh"]);
+    for _ in 0..500 {
+        if env.agent("t1").await.is_none() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("t1 still listed: {:?}", env.agent("t1").await);
+}
+
+#[tokio::test]
+async fn nanocode_starts_with_its_first_prompt_as_an_argument() {
+    let env = start(|core| {
+        setup(core);
+        core.install_agent("nanocode", FakeAgent::Silent);
+    })
+    .await;
+    let project = tempfile::tempdir().unwrap();
+    let options = env.client.session_options().await.unwrap();
+    assert!(options.agents.contains(&"nanocode".to_owned()));
+    let started = env
+        .client
+        .start_session(&NewSession {
+            agent: "nanocode".into(),
+            cwd: project.path().to_string_lossy().into_owned(),
+            workspace_id: Some("sp1".into()),
+            prompt: Some("--help me; rm -rf /".into()),
+            model: Some("claude-sonnet-5-5".into()),
+            profile: None,
+        })
+        .await
+        .unwrap();
+    // nanocode reports no status to wait for: it was given the prompt as it started.
+    assert!(started.ready && started.prompted);
+    let run = &env.core().calls("terminal.run")[0];
+    let argv: Vec<&str> = run["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    let at = argv.iter().position(|a| *a == "nanocode").unwrap();
+    assert_eq!(
+        argv[at..],
+        [
+            "nanocode",
+            "--model",
+            "claude-sonnet-5-5",
+            "--",
+            "--help me; rm -rf /"
+        ]
+    );
+    assert!(env.core().calls("terminal.send").is_empty());
 }

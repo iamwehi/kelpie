@@ -5,7 +5,7 @@
 //! resync: resubscribe, take `session.snapshot`, reconcile. If herdr is unreachable the loop
 //! retries with jittered exponential backoff.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use kelpie_herdr::{
     CallError, Client, StreamError,
@@ -115,11 +115,19 @@ impl Backoff {
     }
 }
 
-/// Keeps `store` in step with the backend until `shutdown` is cancelled.
-pub(crate) async fn run(backend: Backend, store: Arc<Store>, shutdown: CancellationToken) {
+/// Keeps `store` in step with the backend until `shutdown` is cancelled. On herdr-core, the
+/// status of nanocode is read from its sessions in `nanocode_home`.
+pub(crate) async fn run(
+    backend: Backend,
+    store: Arc<Store>,
+    nanocode_home: Option<PathBuf>,
+    shutdown: CancellationToken,
+) {
     match backend {
         Backend::Herdr(client) => run_herdr(client, store, shutdown).await,
-        Backend::Core(client) => crate::sync_core::run(client, store, shutdown).await,
+        Backend::Core(client) => {
+            crate::sync_core::run(client, store, nanocode_home, shutdown).await;
+        }
     }
 }
 
