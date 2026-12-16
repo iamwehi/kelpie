@@ -74,24 +74,29 @@ backend = "auto"    # "herdr", "herdr-core", or "auto": herdr-core when it is in
 
 With herdr-core, the app shows every terminal whose program reports a status, under the desktop
 app's space and tab names; sessions started from the phone open as new spaces or tabs there, and
-the live terminal is `hc attach`. `kelpie-bridge doctor` says which one the bridge uses and
-whether it answers.
+the live terminal is `hc attach`. nanocode reports no status: the bridge shows the terminals it
+runs in (however it was started, `nanocode` or `nc`), working while a turn is in flight and done
+when one ends, as its session's log (`~/.nanocode/sessions`, or under `$NANOCODE_HOME`) says. herdr
+does not know nanocode, so on herdr it is neither listed nor started. `kelpie-bridge doctor` says
+which one the bridge uses and whether it answers.
 
 ### Sessions, files, transcripts, notifications
 
 The app's "+" starts a new agent session on a host: a new herdr workspace (or a tab in an existing
 one; on herdr-core a space or tab in the desktop app) in a directory you pick, with an optional
 first message. It offers only the agents installed on the host: those the user's shell finds
-(checked again after a minute). Agents that take a model on their command line (Claude Code,
-Codex, opencode, pi, Gemini, Cursor, Copilot, Qwen and Hermes) can be started with another model
-than their default: the form suggests the ones named in the agent's own settings on the host, or
-any name can be typed. When Hermes has several profiles (`~/.hermes/profiles`), the form also
-offers a choice of profile, the one `hermes profile use` picked first. "Terminal" opens a plain shell there instead, straight into the
-live terminal; it is listed with the agents until it ends. "Close session" in an agent's menu
-stops it and closes its pane (and its tab or workspace, if nothing else is open there); shells
-started from the app close the same way, other shells cannot be closed from the phone. Holding a
-session in the inbox selects it; tap others to add them, then close them all at once. To turn
-starting sessions off or limit what can be started, edit the bridge's `config.toml`:
+(checked again after a minute). Agents that take a model on their command line (Claude Code, Codex,
+opencode, pi, Gemini, Cursor, Copilot, Qwen, Hermes and nanocode) can be started with another model
+than their default: the form suggests the ones named in the agent's own settings on the host (for
+nanocode, the one `nanocode default` saved), or any name can be typed. nanocode is given the first
+message on its command line, as it starts. When Hermes has several profiles (`~/.hermes/profiles`),
+the form also offers a choice of profile, the one `hermes profile use` picked first. "Terminal"
+opens a plain shell there instead, straight into the live terminal; it is listed with the agents
+until it ends. "Close session" in an agent's menu stops it and closes its pane (and its tab or
+workspace, if nothing else is open there); shells started from the app close the same way, other
+shells cannot be closed from the phone. Holding a session in the inbox selects it; tap others to
+add them, then close them all at once. To turn starting sessions off or limit what can be started,
+edit the bridge's `config.toml`:
 
 ```toml
 [sessions]
@@ -113,19 +118,19 @@ enabled = true
 max_mb = 25
 ```
 
-For Claude Code, Codex, pi, opencode and Hermes the app shows the conversation as messages
-instead of terminal text: the bridge reads the record each agent keeps of it
+For Claude Code, Codex, pi, opencode, Hermes and nanocode the app shows the conversation as
+messages instead of terminal text: the bridge reads the record each agent keeps of it
 (`~/.claude/projects`, `~/.codex/sessions`, `~/.pi/agent/sessions`, opencode's and Hermes'
-databases). herdr's integration for the agent (`herdr integration`) tells the bridge which
-conversation a pane holds; without it (and on herdr-core), the bridge finds it from the agent's
-process: the session file it has open, or the newest one of its directory written since it
-started (for opencode, the session whose title it shows; for Hermes, the session of its directory
-active since it started, in any profile's database). Where
-a pi conversation was branched, a switcher shows the other branches. When Claude Code asks
-questions (its multiple-choice picker), they show as a form: pick the answers and submit, or
-"Chat about this" to talk them over instead. Other agents, and anything the
-bridge cannot read, show the terminal as before, and a button in the agent's screen switches
-between the two. To keep the bridge from reading transcripts:
+databases, `~/.nanocode/sessions`; nanocode's is the session its process owns). herdr's integration
+for the agent (`herdr integration`) tells the bridge which conversation a pane holds; without it
+(and on herdr-core), the bridge finds it from the agent's process: the session file it has open, or
+the newest one of its directory written since it started (for opencode, the session whose title it
+shows; for Hermes, the session of its directory active since it started, in any profile's
+database). Where a pi conversation was branched, a switcher shows the other branches. When Claude
+Code asks questions (its multiple-choice picker), they show as a form: pick the answers and submit,
+or "Chat about this" to talk them over instead. Other agents, and anything the bridge cannot read,
+show the terminal as before, and a button in the agent's screen switches between the two. To keep
+the bridge from reading transcripts:
 
 ```toml
 [transcripts]

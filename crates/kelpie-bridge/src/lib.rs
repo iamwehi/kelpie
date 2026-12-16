@@ -10,6 +10,7 @@ mod events;
 mod files;
 pub mod mcp;
 mod models;
+mod nanocode;
 pub mod pair;
 pub mod push;
 pub mod revocation;

@@ -45,6 +45,7 @@ use crate::{
 pub mod claude;
 pub mod codex;
 pub mod hermes;
+pub mod nanocode;
 pub mod opencode;
 pub mod pi;
 pub(crate) mod process;
@@ -78,6 +79,8 @@ pub struct TranscriptPolicy {
     opencode_db: Option<PathBuf>,
     /// Hermes' home (`~/.hermes`).
     hermes_dir: Option<PathBuf>,
+    /// nanocode's home (`~/.nanocode`).
+    nanocode_dir: Option<PathBuf>,
 }
 
 impl TranscriptPolicy {
@@ -89,6 +92,7 @@ impl TranscriptPolicy {
             pi_dir: pi::default_dir(),
             opencode_db: opencode::default_db(),
             hermes_dir: hermes::default_dir(),
+            nanocode_dir: nanocode::default_dir(),
         }
     }
 
@@ -135,12 +139,24 @@ impl TranscriptPolicy {
         self
     }
 
+    /// nanocode's sessions read from `dir` instead of `~/.nanocode` (for its status too).
+    pub fn with_nanocode_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.nanocode_dir = Some(dir.into());
+        self
+    }
+
+    /// nanocode's home: where its sessions' status is read, whether or not transcripts are.
+    pub(crate) fn nanocode_home(&self) -> Option<PathBuf> {
+        self.nanocode_dir.clone().or_else(nanocode::default_dir)
+    }
+
     pub fn enabled(&self) -> bool {
         self.claude_dir.is_some()
             || self.codex_dir.is_some()
             || self.pi_dir.is_some()
             || self.opencode_db.is_some()
             || self.hermes_dir.is_some()
+            || self.nanocode_dir.is_some()
     }
 }
 
@@ -219,7 +235,10 @@ impl AgentPane {
             agent: terminal
                 .status
                 .as_ref()
-                .map(|s| agent_kind(s.app.as_deref().unwrap_or("agent"))),
+                .map(|s| agent_kind(s.app.as_deref().unwrap_or("agent")))
+                .or_else(|| {
+                    crate::nanocode::process_in(&terminal).map(|_| crate::nanocode::AGENT.into())
+                }),
             session: None,
             cwd: Some(terminal.cwd.clone()).filter(|c| !c.is_empty()),
             foreground_cwd: foreground.map(|f| f.cwd.clone()).filter(|c| !c.is_empty()),
@@ -343,6 +362,11 @@ pub(crate) async fn read(
             let located = blocking(move || hermes::locate(&dir, &pane, &inspect(&pane))).await?;
             (located, hermes::read)
         }
+        "nanocode" => {
+            let dir = policy.nanocode_dir.clone().ok_or_else(unsupported)?;
+            let located = blocking(move || nanocode::locate(&dir, &pane)).await?;
+            (located, nanocode::read)
+        }
         _ => return Err(unsupported()),
     };
     let position = after
@@ -420,7 +444,7 @@ fn file_inside(root: &Path, path: &Path) -> Option<Located> {
 
 /// Session ids are UUIDs or similar short tokens; anything that could leave a directory, or
 /// break the cursor's `session:position` form, is refused.
-fn is_session_id(id: &str) -> bool {
+pub(crate) fn is_session_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id
             .chars()
