@@ -2,9 +2,11 @@ package io.github.iamwehi.kelpie.ui.settings
 
 import android.Manifest
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PersistableBundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -366,8 +370,61 @@ private fun DeviceGroup(repository: HostsRepository) {
                 context.startActivity(Intent.createChooser(send, null))
             }) { Text(stringResource(R.string.share)) }
         }
+        PrivateKeyExport(key.privateOpenssh)
     }
 }
+
+/**
+ * Hands the private key to the clipboard or another app, after a warning and the phone's screen
+ * lock. The key leaves the app unencrypted: whoever gets it can connect as this phone.
+ */
+@Composable
+private fun PrivateKeyExport(privateKey: String) {
+    val clipboard = LocalClipboard.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var asking by remember { mutableStateOf(false) }
+    val unlockTitle = stringResource(R.string.settings_export_key_unlock)
+
+    fun export(action: () -> Unit) {
+        asking = false
+        if (!confirmScreenLock(context, unlockTitle, action)) {
+            Toast.makeText(context, R.string.settings_export_key_no_lock, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    TextButton(onClick = { asking = true }) { Text(stringResource(R.string.settings_export_key)) }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text(stringResource(R.string.settings_export_key_title)) },
+            text = { Text(stringResource(R.string.settings_export_key_text)) },
+            dismissButton = { TextButton(onClick = { asking = false }) { Text(stringResource(R.string.cancel)) } },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = {
+                        export {
+                            val clip = ClipData.newPlainText("Kelpie private key", privateKey)
+                            // Keeps the key out of the clipboard preview and keyboard suggestions.
+                            clip.description.extras = PersistableBundle().apply { putBoolean(SENSITIVE_CLIP, true) }
+                            scope.launch { clipboard.setClipEntry(ClipEntry(clip)) }
+                        }
+                    }) { Text(stringResource(R.string.copy)) }
+                    TextButton(onClick = {
+                        export {
+                            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, privateKey)
+                            context.startActivity(Intent.createChooser(send, null))
+                        }
+                    }) { Text(stringResource(R.string.share)) }
+                }
+            },
+        )
+    }
+}
+
+/** `ClipDescription.EXTRA_IS_SENSITIVE`, which has a name only from API 33 but is honoured by older keyboards. */
+private val SENSITIVE_CLIP =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) ClipDescription.EXTRA_IS_SENSITIVE else "android.content.extra.IS_SENSITIVE"
 
 @Composable
 private fun AboutGroup() {

@@ -213,6 +213,11 @@
     <string name="settings_device">This phone</string>
     <string name="settings_device_key">SSH key</string>
     <string name="settings_device_key_text">To authorize this phone on a host without pairing, run kelpie-bridge devices authorize \'&lt;key&gt;\' there.</string>
+    <string name="settings_export_key">Export private key</string>
+    <string name="settings_export_key_title">Export the private key?</string>
+    <string name="settings_export_key_text">The key is exported unencrypted. Anyone who gets it can connect to your hosts as this phone. Only send it somewhere you trust, and clear the clipboard afterwards if you copy it.</string>
+    <string name="settings_export_key_unlock">Unlock to export the private key</string>
+    <string name="settings_export_key_no_lock">Set a screen lock on this phone to export the private key.</string>
     <string name="settings_about">About</string>
     <string name="settings_version">Kelpie %1$s</string>
     <string name="settings_license">Free software under the GNU AGPL v3.</string>
