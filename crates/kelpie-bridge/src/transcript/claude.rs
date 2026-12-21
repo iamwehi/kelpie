@@ -171,8 +171,19 @@ fn parse_line(line: &[u8], offset: u64, out: &mut Vec<TranscriptItem>) {
         Content::Text(text) => vec![serde_json::json!({"type": "text", "text": text})],
         Content::Blocks(blocks) => blocks,
     };
+    block_items(&blocks, from_user, offset, out);
+}
+
+/// Appends the items of a message's content blocks (as in the Messages API), with the ids
+/// `<prefix>:<index of the block>`.
+pub(super) fn block_items(
+    blocks: &[Value],
+    from_user: bool,
+    prefix: impl std::fmt::Display,
+    out: &mut Vec<TranscriptItem>,
+) {
     for (index, block) in blocks.iter().enumerate() {
-        let id = format!("{offset}:{index}");
+        let id = format!("{prefix}:{index}");
         let text = |key: &str| block.get(key).and_then(Value::as_str);
         let item =
             match (text("type"), from_user) {

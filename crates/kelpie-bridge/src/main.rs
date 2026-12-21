@@ -69,6 +69,9 @@ enum Command {
         #[arg(long, default_value = "/etc/ssh/sshd_config")]
         sshd_config: PathBuf,
     },
+    /// Serve the bridge's agents as MCP tools on stdin and stdout, for an agent that watches the
+    /// others (read-only). The bridge must be running.
+    Mcp,
     /// Manage paired devices.
     Devices {
         #[command(subcommand)]
@@ -191,6 +194,19 @@ fn real_main(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 0 => Ok(()),
                 n => Err(format!("{n} problem(s) to fix").into()),
             }
+        }
+        Command::Mcp => {
+            let socket = config::Config::load(&config_path)?.socket_path()?;
+            let client = kelpie_core::BridgeClient::new(
+                std::sync::Arc::new(kelpie_core::transport::UnixConnector::new(socket)),
+                kelpie_bridge::mcp::DEVICE_ID,
+            );
+            tokio::runtime::Runtime::new()?.block_on(kelpie_bridge::mcp::serve(
+                client,
+                tokio::io::BufReader::new(tokio::io::stdin()),
+                tokio::io::stdout(),
+            ))?;
+            Ok(())
         }
         Command::Devices { command } => match command {
             DevicesCommand::Authorize {

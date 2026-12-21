@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Host data, keys and credentials must never leave the device (build prompt §7). -->
+<!-- Host data, keys and credentials must never leave the device in a backup or transfer (build prompt §7). -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" />

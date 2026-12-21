@@ -18,12 +18,14 @@ use rand::RngExt;
 use tokio::time::Instant;
 
 use crate::{
+    nanocode,
     sessions::{Closed, MAX_DIRECTORIES, SessionError},
     sync_core::{Layout, Model},
 };
 
 /// Agents that can be started on herdr-core, by Kelpie's name, and how to start them (as the
-/// desktop app does: Codex without its shared daemon, Cursor's CLI is `agent`).
+/// desktop app does: Codex without its shared daemon, Cursor's CLI is `agent`). nanocode is
+/// `nanocode`, not its `nc` alias, which a shell may take for netcat.
 pub(crate) const CORE_AGENTS: &[(&str, &[&str])] = &[
     ("claude", &["claude"]),
     ("codex", &["codex", "--no-daemon"]),
@@ -37,7 +39,12 @@ pub(crate) const CORE_AGENTS: &[(&str, &[&str])] = &[
     ("hermes", &["hermes"]),
     ("qwen", &["qwen"]),
     ("kimi", &["kimi"]),
+    (nanocode::AGENT, &["nanocode"]),
 ];
+
+/// Agents given their first prompt on their command line (after `--`, so it is never taken for
+/// an option): they report no status to wait for before typing it.
+const PROMPT_ARGUMENT: &[&str] = &[nanocode::AGENT];
 
 /// How long the installation check may take (a login shell reads the user's profile).
 pub(crate) const CHECK_WITHIN: Duration = Duration::from_secs(15);
@@ -233,16 +240,18 @@ pub(crate) async fn start(
         (hc::SPACE_LABEL.to_owned(), space.clone()),
         (hc::TAB_LABEL.to_owned(), new_id("tb")),
     ]);
+    let mut argv: Vec<&str> = [
+        command,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    ]
+    .concat();
+    let prompt_argument = PROMPT_ARGUMENT.contains(&agent);
+    if let (true, Some(text)) = (prompt_argument, prompt) {
+        argv.extend(["--", text]);
+    }
     let terminal = core
         .run(&RunParams {
-            argv: launcher(
-                &shell,
-                &[
-                    command,
-                    &args.iter().map(String::as_str).collect::<Vec<_>>(),
-                ]
-                .concat(),
-            ),
+            argv: launcher(&shell, &argv),
             cwd: Some(cwd.to_owned()),
             labels,
             keep: true,
@@ -251,6 +260,16 @@ pub(crate) async fn start(
         })
         .await?;
     let address = terminal.address.clone();
+    if prompt_argument {
+        // Never log the directory or the prompt.
+        tracing::info!(%agent, pane = %address, "session started");
+        return Ok(SessionStarted {
+            pane_id: address,
+            workspace_id: space,
+            ready: true,
+            prompted: prompt.is_some(),
+        });
+    }
     let ready = wait_ready(core, terminal, ready_within).await;
     let mut prompted = false;
     if let (true, Some(text)) = (ready, prompt) {
@@ -413,10 +432,11 @@ mod tests {
     fn ids_and_agents() {
         let id = new_id("sp");
         assert!(id.starts_with("sp") && id.len() == 34);
-        assert!(
-            CORE_AGENTS
-                .iter()
-                .all(|(name, _)| kelpie_herdr::launch::AGENT_KINDS.contains(name))
-        );
+        // Kelpie's names are herdr's, but for agents herdr does not know (whose names are their
+        // programs').
+        assert!(CORE_AGENTS.iter().all(|(name, command)| {
+            kelpie_herdr::launch::AGENT_KINDS.contains(name) || command == &[*name]
+        }));
+        assert!(!kelpie_herdr::launch::AGENT_KINDS.contains(&nanocode::AGENT));
     }
 }

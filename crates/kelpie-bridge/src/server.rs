@@ -115,7 +115,12 @@ pub async fn run(options: BridgeOptions, shutdown: CancellationToken) -> Result<
         server: Some(options.backend.name().into()),
     });
     let herdr = Backend::new(&options.backend);
-    let sync = tokio::spawn(sync::run(herdr.clone(), store.clone(), shutdown.clone()));
+    let sync = tokio::spawn(sync::run(
+        herdr.clone(),
+        store.clone(),
+        options.transcripts.nanocode_home(),
+        shutdown.clone(),
+    ));
     // Push trouble (a corrupt state file, no TLS) leaves the rest of the bridge working.
     let push = match Push::open(options.push, &options.host_id, &options.host_label) {
         Ok(push) => push,
